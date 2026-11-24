@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,6 +21,11 @@ type backfillOptions struct {
 	All         bool             // replay every recorded session
 	SkipRecent  time.Duration    // skip a session last written within this long ago: it may be live. Zero skips none
 	Now         func() time.Time // nil means time.Now
+	// SplitGap, when not zero, starts a new run wherever the car's clock moves
+	// more than this between two records, named by the first frame after the
+	// gap. It is for runs migrated from the old segment files without a
+	// sessions.log, which hold many drives in one fallback run.
+	SplitGap time.Duration
 }
 
 // backfillSession is one server run that has records in the segments.
@@ -163,46 +169,112 @@ func runBackfill(opts backfillOptions, sink lineSink) ([]backfillResult, error) 
 		return nil, nil
 	}
 
-	var (
-		fs  *frameSession // the session being replayed, nil between sessions
-		can *canDecoder   // its decoder
-		cur int           // its index in results
-	)
-	finishCurrent := func() {
-		if fs == nil {
-			return
-		}
-		fs.finish()
-		results[cur].Frames = int64(can.dec.Stats.Frames)
-		results[cur].BadClock = int64(can.badClock)
-		fs, can = nil, nil
+	// open holds the session of each result being replayed, by its index. A run
+	// replays as one session, or with SplitGap as several parts whose sessions
+	// stay open together, since a part's records can sit between another's.
+	type replay struct {
+		fs     *frameSession
+		can    *canDecoder
+		lo, hi int64 // the part's batch times, ms; SplitGap only
 	}
+	open := make(map[int]*replay)
+	var parts []int // the open parts of the run being replayed, as indexes into results
+	curRun := ""
+	finishAll := func() {
+		for i, r := range open {
+			r.fs.finish()
+			results[i].Frames = int64(r.can.dec.Stats.Frames)
+			results[i].BadClock = int64(r.can.badClock)
+		}
+		clear(open)
+		parts = parts[:0]
+	}
+	start := func(i int) (*replay, error) {
+		s := newFrameSessionID(results[i].SID, rowCounter{next: sink, rows: &results[i].Rows})
+		s.rev = rev
+		cfg := opts.CAN
+		cfg.Decode = true
+		c, err := newCANDecoder(cfg, s)
+		if err != nil {
+			return nil, err
+		}
+		r := &replay{fs: s, can: c}
+		open[i] = r
+		parts = append(parts, i)
+		return r, nil
+	}
+	gap := opts.SplitGap.Milliseconds()
 	err = scanRuns(opts.SegmentsDir, func(run string, id MessageID, writeUnix uint32, payload []byte) error {
 		i, ok := selected[run]
 		if !ok {
 			return nil
 		}
-		if i != cur || fs == nil {
-			finishCurrent()
-			s := newFrameSessionID(results[i].SID, rowCounter{next: sink, rows: &results[i].Rows})
-			s.rev = rev
-			cfg := opts.CAN
-			cfg.Decode = true
-			c, err := newCANDecoder(cfg, s)
-			if err != nil {
-				return err
+		if run != curRun {
+			finishAll()
+			curRun = run
+		}
+		var r *replay
+		if gap > 0 {
+			if ts, ok := batchTimeMs(payload); ok {
+				// Join the part whose span this record is near, or start one named
+				// by this record's time.
+				for _, p := range parts {
+					if q := open[p]; ts >= q.lo-gap && ts <= q.hi+gap {
+						i, r = p, q
+						break
+					}
+				}
+				if r == nil {
+					if len(parts) > 0 {
+						i = len(results)
+						results = append(results, backfillResult{})
+					}
+					results[i].SID = sessionID(time.UnixMilli(ts))
+					var err error
+					if r, err = start(i); err != nil {
+						return err
+					}
+					r.lo, r.hi = ts, ts
+				}
+				r.lo, r.hi = min(r.lo, ts), max(r.hi, ts)
+			} else if len(parts) > 0 {
+				// No readable batch time: keep it with the part opened last.
+				i = parts[len(parts)-1]
+				r = open[i]
 			}
-			fs, can, cur = s, c, i
+		}
+		if r == nil {
+			if r = open[i]; r == nil {
+				var err error
+				if r, err = start(i); err != nil {
+					return err
+				}
+			}
 		}
 		results[i].Records++
 		// The live check runs from the clock at decode time, a moment after the
 		// buffer was written. The write time is cut to whole seconds, so add one
 		// to get back to that moment.
-		can.decodeAt(payload, time.Unix(int64(writeUnix), 0).Add(time.Second))
+		r.can.decodeAt(payload, time.Unix(int64(writeUnix), 0).Add(time.Second))
 		return nil
 	})
-	finishCurrent()
+	finishAll()
 	return results, err
+}
+
+// batchTimeMs is the batch time of the first CANP v3 batch in payload, in ms.
+func batchTimeMs(payload []byte) (int64, bool) {
+	if len(payload) < canpHeaderSize {
+		return 0, false
+	}
+	if _, err := batchLength(payload); err != nil {
+		return 0, false
+	}
+	ts := int64(binary.BigEndian.Uint64(payload[12:20]))
+	if ts*nsPerMs < frameMinValidNS {
+		return 0, false
+	}
+	return ts, true
 }
 
 // rowCounter passes rows on to next, and adds their count to rows.
@@ -271,6 +343,7 @@ func backfillMain(args []string, getenv func(string) string, out io.Writer) int 
 	list := fs.Bool("list", false, "list the recorded sessions and exit")
 	skipRecent := fs.Duration("skip-recent", 2*time.Minute, "skip a session last written this recently, since it may still be live")
 	dryRun := fs.Bool("dry-run", false, "decode and count the rows, without writing to InfluxDB")
+	splitGap := fs.Duration("split-gap", 0, "start a new run where the car's clock jumps more than this between records (for migrated old segment files); 0 = off")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -318,6 +391,7 @@ func backfillMain(args []string, getenv func(string) string, out io.Writer) int 
 		Sessions:    sessions,
 		All:         *all,
 		SkipRecent:  *skipRecent,
+		SplitGap:    *splitGap,
 	}
 	opts.CAN.Decode = true
 	opts.CAN.DBCDir = *dbcDir

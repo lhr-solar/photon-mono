@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -434,5 +435,67 @@ func TestBackfillMainReportsDroppedRows(t *testing.T) {
 	var out bytes.Buffer
 	if code := backfillMain(args, noEnvironment, &out); code != 1 {
 		t.Fatalf("exit %d, want 1 for refused rows\n%s", code, out.String())
+	}
+}
+
+func TestBackfillSplitGapSeparatesInterleavedDrives(t *testing.T) {
+	dir := writeFrameTestDBC(t)
+	a := uint64(time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC).UnixMilli())
+	b := a + 2*3600*1000 // a second drive two hours later
+	dataDir, segDir := backfillDirs(t)
+	// One fallback run, as migrating old segment files without a sessions.log
+	// makes it, with a record of drive b sitting between drive a's records.
+	storeBuffers(t, dataDir, "FALLBACK",
+		frameBatch(a, testFrame{id: 100, data: plainData}),
+		frameBatch(a+1000, testFrame{id: 100, data: plainData}),
+		frameBatch(b, testFrame{id: 100, data: plainData}),
+		frameBatch(a+2000, testFrame{id: 100, data: plainData}),
+		frameBatch(b+1000, testFrame{id: 100, data: plainData}))
+	sink := &recordSink{}
+	results, err := runBackfill(backfillOptions{SegmentsDir: segDir, CAN: CANConfig{DBCDir: dir}, All: true,
+		SplitGap: 10 * time.Minute}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidA, sidB := sessionID(time.UnixMilli(int64(a))), sessionID(time.UnixMilli(int64(b)))
+	if len(results) != 2 || results[0].SID != sidA || results[0].Records != 3 ||
+		results[1].SID != sidB || results[1].Records != 2 {
+		t.Fatalf("results %+v, want %s with 3 records and %s with 2", results, sidA, sidB)
+	}
+	lines := sink.lines(t)
+	got := map[string]int{}
+	for _, tag := range frameSessions(lines) {
+		got[tag]++
+	}
+	if got[sidA] != 3 || got[sidB] != 2 || len(got) != 2 {
+		t.Errorf("frame rows per session %v", got)
+	}
+	// Each part keeps one session: its session rows all sit at its start, so
+	// InfluxDB keeps one, and the last carries the part's own span.
+	for _, c := range []struct {
+		sid        string
+		start, end uint64
+	}{{sidA, a, a + 2000}, {sidB, b, b + 1000}} {
+		rows := rowsWithPrefix(lines, "session,id="+c.sid+" ")
+		if len(rows) == 0 {
+			t.Fatalf("no session row for %s", c.sid)
+		}
+		for _, r := range rows {
+			if !strings.HasSuffix(r, " "+strconv.FormatUint(c.start*1_000_000, 10)) {
+				t.Errorf("session row %q is not at the part's start", r)
+			}
+		}
+		last := rows[len(rows)-1]
+		if want := fmt.Sprintf("start=%di,end=%di", c.start, c.end); !strings.Contains(last, want) {
+			t.Errorf("last session row %q, want %s", last, want)
+		}
+	}
+	// Without SplitGap the run replays as one session, as before.
+	sink = &recordSink{}
+	if results, err = runBackfill(backfillOptions{SegmentsDir: segDir, CAN: CANConfig{DBCDir: dir}, All: true}, sink); err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].SID != "FALLBACK" || results[0].Records != 5 {
+		t.Errorf("without SplitGap: %+v", results)
 	}
 }
