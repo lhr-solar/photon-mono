@@ -35,7 +35,8 @@
    CONFIG
    ============================================================ */
 
-#define SERVER_IP "150.136.85.207"
+/* photon-server on the Oracle A1 box (reserved IP; replaced the old Oracle relay 150.136.85.207). */
+#define SERVER_IP "150.136.31.14"
 #define SERVER_PORT 6100
 
 /* H.264/RTP video destination. */
