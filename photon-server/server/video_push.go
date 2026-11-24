@@ -489,7 +489,15 @@ func (c *v2Client) replayFrom(p *videoPusher, fromMS int64) videoStop {
 	if !ok {
 		return stopNone
 	}
-	if from, to, next, hole := store.ReplayHole(t); hole {
+	if from, to, next, more, hole := store.ReplayGapAt(t); hole {
+		// No picture near t: say so, and go on at the keyframe after the hole,
+		// which the pacing below holds until the playhead gets there.
+		c.sendGap(p, &v2VideoGap{FromMS: from, ToMS: to, Reason: "none"})
+		if !more {
+			return stopNone
+		}
+		seq = next
+	} else if from, to, next, hole := store.ReplayHole(t); hole {
 		c.sendGap(p, &v2VideoGap{FromMS: from, ToMS: to, Reason: "none"})
 		seq = next
 	}
@@ -516,7 +524,12 @@ func (c *v2Client) replayFrom(p *videoPusher, fromMS int64) videoStop {
 			return stopNone
 		}
 		if !begun {
-			base, wall, begun = f.TimestampMs, time.Now(), true
+			// Pace from the time asked for, not from the first frame sent: frames
+			// before it (the start keyframe's GOP) go out at once for the decoder,
+			// and a frame after a hole waits until the playhead reaches it, with
+			// the gap showing meanwhile. Pacing from the first frame would send the
+			// frame after the hole at once and show it as if it were the time asked.
+			base, wall, begun = t, time.Now(), true
 		}
 		if newRun && f.IsKeyframe() {
 			sps, pps := store.ConfigBefore(seq)

@@ -61,6 +61,11 @@ type videoStatusMsg struct {
 	TMS   uint64  `json:"t_ms"`
 	Clock string  `json:"clock"`
 	QID   *uint32 `json:"qid"`
+	Gap   *struct {
+		FromMS uint64 `json:"from_ms"`
+		ToMS   uint64 `json:"to_ms"`
+		Reason string `json:"reason"`
+	} `json:"gap"`
 }
 
 // videoFrame is one frame as the tests read it, with its pieces put back together.
@@ -441,7 +446,9 @@ func TestVideoReplayFromTime(t *testing.T) {
 		}
 		checkFrame(t, "replay frame", r.nextFrame(), f.ts, flags, uint32(f.seq), f.data)
 	}
-	if took := time.Since(began); took < 1500*time.Millisecond {
+	// Replay is paced from the time asked for (2500): frames up to 4500 go out at
+	// once, and 6000 is due 3.5 s after the start, less the 2 s lead.
+	if took := time.Since(began); took < 1200*time.Millisecond {
 		t.Fatalf("2000 to 6000 ms of video arrived in %v: replay ran ahead of real time", took)
 	}
 	r.waitStatus(func(s videoStatusMsg) bool { return s.Mode == "replay" && s.TMS == 6000 })
@@ -640,5 +647,89 @@ func TestVideoLiveSkipsToKeyframeWhenClientStalls(t *testing.T) {
 	checkFrame(t, "the keyframe's config before it", prev, base+100, VideoFlagConfig, 0, pps)
 	if h.videoSkips.Load() < 1 {
 		t.Fatal("no skip counted")
+	}
+}
+
+// A replay from a time with no video (a recording hole) shows the hole as a gap and
+// holds the first frame after it until the playhead gets there, instead of sending
+// it at once as the picture for the time asked.
+func TestVideoReplayFromAHoleWaitsForTheVideoAfterIt(t *testing.T) {
+	store := newVideoStore(t)
+	sps := annexBNAL(nalTypeSPS, 0x42, 0x00, 0x0a)
+	pps := annexBNAL(nalTypePPS, 0xce, 0x38)
+	mustAppend(t, store, sps, 0)
+	mustAppend(t, store, pps, 0)
+	for ts := uint64(0); ts <= 1000; ts += 100 {
+		data := annexBNAL(1, byte(ts/100), 0x55)
+		if ts == 0 {
+			data = annexBNAL(nalTypeIDR, 0, 0x55)
+		}
+		mustAppend(t, store, data, ts)
+	}
+	// The camera comes back ten minutes later.
+	const after = uint64(600_000)
+	mustAppend(t, store, sps, after)
+	mustAppend(t, store, pps, after)
+	mustAppend(t, store, annexBNAL(nalTypeIDR, 0x77, 0x55), after)
+	h := newVideoHub(t, store)
+	conn, _ := helloVideo(t, h)
+	r := newVideoReader(t, conn)
+	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 300_000})
+
+	st := r.waitStatus(func(s videoStatusMsg) bool { return s.Gap != nil })
+	if st.Gap.FromMS != 1000 || st.Gap.ToMS != after || st.Gap.Reason != "none" {
+		t.Fatalf("gap %+v, want 1000 to %d, reason none", *st.Gap, after)
+	}
+	// The frame after the hole is due five minutes on: nothing may arrive now.
+	r.pumpUntil(time.Now().Add(1500 * time.Millisecond))
+	for _, f := range r.frames {
+		if f.Flags&VideoFlagConfig == 0 {
+			t.Fatalf("frame at %d ms arrived while the playhead is at 300000 ms in a hole", f.TMS)
+		}
+	}
+}
+
+// The camera can come back after a hole with P-frames before its next keyframe. A
+// replay from inside the hole still reports it, from the last picture before to the
+// first after, sends no picture early, and none from before the hole.
+func TestVideoReplayFromAHoleWhereTheCameraResumesWithPFrames(t *testing.T) {
+	store := newVideoStore(t)
+	sps := annexBNAL(nalTypeSPS, 0x42, 0x00, 0x0a)
+	pps := annexBNAL(nalTypePPS, 0xce, 0x38)
+	mustAppend(t, store, sps, 0)
+	mustAppend(t, store, pps, 0)
+	mustAppend(t, store, annexBNAL(nalTypeIDR, 0, 0x55), 0)
+	for ts := uint64(100); ts <= 1000; ts += 100 {
+		mustAppend(t, store, annexBNAL(1, byte(ts/100), 0x55), ts)
+	}
+	const back = uint64(600_000)
+	mustAppend(t, store, sps, back)
+	mustAppend(t, store, pps, back)
+	for ts := back; ts < back+500; ts += 100 {
+		mustAppend(t, store, annexBNAL(1, 0x60, byte(ts/100)), ts)
+	}
+	mustAppend(t, store, annexBNAL(nalTypeIDR, 0x61, 0x55), back+500)
+
+	from, to, _, more, hole := store.ReplayGapAt(300_000)
+	if !hole || from != 1000 || to != back || !more {
+		t.Fatalf("ReplayGapAt(300000) = %d, %d, more %v, hole %v; want 1000 to %d", from, to, more, hole, back)
+	}
+	if _, _, _, _, hole := store.ReplayGapAt(500); hole {
+		t.Fatal("500 ms is inside the first GOP, not a hole")
+	}
+
+	h := newVideoHub(t, store)
+	conn, _ := helloVideo(t, h)
+	r := newVideoReader(t, conn)
+	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 300_000})
+	st := r.waitStatus(func(s videoStatusMsg) bool { return s.Gap != nil })
+	if st.Gap.FromMS != 1000 || st.Gap.ToMS != back {
+		t.Fatalf("gap %+v, want 1000 to %d", *st.Gap, back)
+	}
+	r.pumpUntil(time.Now().Add(1500 * time.Millisecond))
+	for _, f := range r.frames {
+		if f.Flags&VideoFlagConfig == 0 {
+			t.Fatalf("picture at %d ms arrived while the playhead is at 300000 ms in a hole", f.TMS)
+		}
 	}
 }

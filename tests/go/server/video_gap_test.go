@@ -235,7 +235,9 @@ func TestVideoReplayReportsArchivedSegment(t *testing.T) {
 	h := newVideoHub(t, reopened)
 	conn, _ := helloVideo(t, h)
 	r := newGapReader(t, conn)
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 0})
+	// From 58 s: the keyframe covering it is in the archived segment, and replay is
+	// paced from the time asked, so the keyframe at 61 s is due a second later.
+	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 58_000})
 	st := r.waitStatus(func(s gapStatusMsg) bool { return s.Gap != nil })
 	if st.Gap.Reason != "archived" || st.Gap.FromMS != 1000 || st.Gap.ToMS != 3000 {
 		t.Fatalf("gap %+v, want reason archived over 1000 to 3000", *st.Gap)

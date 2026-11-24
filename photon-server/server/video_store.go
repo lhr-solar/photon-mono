@@ -522,6 +522,69 @@ func (s *VideoStore) ReplayHole(t uint64) (from, to, seq uint64, ok bool) {
 	return last, next.timestampMs, next.seq, true
 }
 
+// replayGapScan bounds how many records ReplayGapAt walks from a keyframe: a few
+// GOPs at 30 fps, far more than a keyframe interval holds.
+const replayGapScan = 4096
+
+// ReplayGapAt reports whether the stored video has no picture near t. It walks the
+// records of the keyframe at or before t up to the first picture after t: when the
+// last picture at or before t is more than videoGapMs before t, and the next one is
+// more than videoGapMs after that, t is in a hole. It also counts t before the
+// first keyframe, more than videoGapMs early, as a hole. from and to are the
+// picture times either side (from is t when nothing comes before), and seq is the
+// first keyframe at or after to, where replay goes on. more is false when no
+// keyframe follows the hole.
+func (s *VideoStore) ReplayGapAt(t uint64) (from, to, seq uint64, more, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.keyframes) == 0 {
+		return 0, 0, 0, false, false
+	}
+	idx, has := s.keyframeIndexAtOrBeforeLocked(t)
+	if !has {
+		first := s.keyframes[0]
+		if first.timestampMs <= t+videoGapMs {
+			return 0, 0, 0, false, false
+		}
+		return t, first.timestampMs, first.seq, true, true
+	}
+	var last uint64
+	haveLast := false
+	next := uint64(0)
+	for i, sq := 0, s.keyframes[idx].seq; i < replayGapScan; i, sq = i+1, sq+1 {
+		rec, _, found, err := s.recordForSeqLocked(sq)
+		if !found || err != nil {
+			break
+		}
+		if rec.Flags&VideoFlagConfig != 0 {
+			continue
+		}
+		if rec.TimestampMs <= t {
+			last, haveLast = rec.TimestampMs, true
+			continue
+		}
+		next = rec.TimestampMs
+		break
+	}
+	if !haveLast || t <= last+videoGapMs || (next != 0 && next <= last+videoGapMs) {
+		return 0, 0, 0, false, false
+	}
+	// Replay goes on at the first keyframe at or after the picture after the hole:
+	// pictures before it cannot be decoded.
+	after := next
+	if after == 0 {
+		after = t
+	}
+	k := sort.Search(len(s.keyframes), func(i int) bool { return s.keyframes[i].timestampMs >= after })
+	if k >= len(s.keyframes) {
+		return last, next, 0, false, true
+	}
+	if next == 0 {
+		next = s.keyframes[k].timestampMs
+	}
+	return last, next, s.keyframes[k].seq, true, true
+}
+
 // lastMediaBeforeLocked is the time of the last picture stored before seq. Config
 // NALs are skipped, as a keyframe's SPS and PPS come before it.
 func (s *VideoStore) lastMediaBeforeLocked(seq uint64) (uint64, bool) {
