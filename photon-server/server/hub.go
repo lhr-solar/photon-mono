@@ -42,6 +42,7 @@ type hub struct {
 	ring        *liveRing       // the recent CAN frames that live clients read
 	liveWindow  time.Duration   // how far back a new subscription starts (-live-seconds); 0 = the oldest frame
 	querier     *influxQuerier  // history queries; nil when InfluxDB is off
+	coverage    runCoverage     // seconds with data per run, for the runs list
 	tiles       *tileCache      // the sealed tiles of the live run
 	tilesServed atomic.Uint64   // tile requests answered
 	tileStalls  atomic.Uint64   // streaming tiles stopped because the client read nothing

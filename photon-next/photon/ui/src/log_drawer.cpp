@@ -718,6 +718,9 @@ void LogDrawer::drawCalendar(UiContext& ui) {
     ImGui::Dummy(ImVec2(avail, 0.0f));
 }
 
+// Below this share of seconds with data, a run is marked missing frames.
+constexpr double kMissingFramesBelow = 0.9;
+
 void LogDrawer::drawRuns(UiContext& ui, float height) {
     drawSectionLabel("Runs");
     if (!ui.client.helloOk() && ui.arena.runs.empty()) {
@@ -749,6 +752,13 @@ void LogDrawer::drawRuns(UiContext& ui, float height) {
         const auto t0 = runStartMs(run);
         const auto t1 = runEndMs(run);
         const double durS = t1 > t0 ? static_cast<double>(t1 - t0) / 1000.0 : 0.0;
+        // A run with data in under 90% of its seconds dropped frames on the way
+        // (link dropouts), or is an old recording that kept little: say so, so a
+        // run that plays with gaps or blank values does not look broken.
+        const bool missingFrames = !run.live && run.coverage > 0.0 && run.coverage < kMissingFramesBelow;
+        // "missing frames" goes on a second line: the drawer is too narrow for it
+        // after the times and the duration.
+        const char* tag = run.live ? "  LIVE" : (missingFrames ? "\nmissing frames" : "");
         char label[160];
         if (t0 != 0 && unixMsLooksLikeWall(t0)) {
             char a[32];
@@ -756,10 +766,9 @@ void LogDrawer::drawRuns(UiContext& ui, float height) {
             formatLocalClock(t0, a, sizeof(a), ClockParts::Time);
             formatLocalClock(t1, b, sizeof(b), ClockParts::Time);
             std::snprintf(label, sizeof(label), "%s–%s  %s%s", a, run.live ? "now" : b, formatDuration(durS).c_str(),
-                          run.live ? "  LIVE" : "");
+                          tag);
         } else {
-            std::snprintf(label, sizeof(label), "%s  %s%s", run.id.c_str(), formatDuration(durS).c_str(),
-                          run.live ? "  LIVE" : "");
+            std::snprintf(label, sizeof(label), "%s  %s%s", run.id.c_str(), formatDuration(durS).c_str(), tag);
         }
         const bool sel = run.live ? !pinned || pinnedId == run.id : pinned && pinnedId == run.id;
         ImGui::PushID(static_cast<int>(i));
@@ -767,8 +776,11 @@ void LogDrawer::drawRuns(UiContext& ui, float height) {
         const float labelW = std::max(16.0f, ImGui::GetContentRegionAvail().x - csvW);
         if (run.live) {
             ImGui::PushStyleColor(ImGuiCol_Text, theme::accent());
+        } else if (missingFrames) {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme::warning());
         }
-        if (ImGui::Selectable(label, sel, ImGuiSelectableFlags_None, ImVec2(labelW, 0.0f))) {
+        const float rowH = missingFrames ? ImGui::GetTextLineHeight() * 2.0f : 0.0f;
+        if (ImGui::Selectable(label, sel, ImGuiSelectableFlags_None, ImVec2(labelW, rowH))) {
             tlLevel_ = 0;
             if (run.live) {
                 ui.arena.unpinRun();
@@ -776,12 +788,16 @@ void LogDrawer::drawRuns(UiContext& ui, float height) {
                 ui.arena.pinRun(run);
             }
         }
-        if (run.live) {
+        if (run.live || missingFrames) {
             ImGui::PopStyleColor();
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s\nrev %lld, dbc %.12s%s%s", run.id.c_str(), static_cast<long long>(run.rev),
-                              run.dbcSha.c_str(), run.source.empty() ? "" : "\nsource ", run.source.c_str());
+            char cover[64] = "";
+            if (run.coverage > 0.0) {
+                std::snprintf(cover, sizeof(cover), "\ndata in %.0f%% of its seconds", run.coverage * 100.0);
+            }
+            ImGui::SetTooltip("%s\nrev %lld, dbc %.12s%s%s%s", run.id.c_str(), static_cast<long long>(run.rev),
+                              run.dbcSha.c_str(), run.source.empty() ? "" : "\nsource ", run.source.c_str(), cover);
         }
         ImGui::SameLine(0.0f, 4.0f);
         if (ImGui::SmallButton("CSV")) {

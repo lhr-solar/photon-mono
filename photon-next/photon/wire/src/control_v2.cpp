@@ -308,6 +308,9 @@ json::Object toJson(const Runs& m) {
         ro.emplace("end_ms", json::Value(r.endMs));
         ro.emplace("rev", json::Value(r.rev));
         ro.emplace("live", json::Value(r.live));
+        if (r.coverage > 0.0) {
+            ro.emplace("coverage", json::Value(r.coverage));
+        }
         runs.emplace_back(std::move(ro));
     }
     obj.emplace("runs", json::Value(std::move(runs)));
@@ -466,6 +469,7 @@ Runs readRuns(const Fields& f) {
         rf.integer("end_ms", r.endMs);
         rf.integer("rev", r.rev);
         rf.flag("live", r.live);
+        rf.number("coverage", r.coverage);
         m.runs.push_back(std::move(r));
     });
     return m;

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"log"
 	"server/dbc"
 )
 
@@ -90,6 +91,11 @@ type v2Run struct {
 	EndMS   int64  `json:"end_ms"`
 	Rev     int64  `json:"rev"`
 	Live    bool   `json:"live"`
+	// Coverage is the share of the run's seconds that have data, 0 to 1, from the
+	// rollup_1s rows. A run far below 1 is missing frames (link dropouts, or an old
+	// recording that kept little). It is left out for the live run, and when it is
+	// not known.
+	Coverage float64 `json:"coverage,omitempty"`
 }
 
 // v2RunsMsg is the reply to runs_list.
@@ -120,15 +126,73 @@ func (h *hub) listRuns(ctx context.Context) []byte {
 			return encodeV2(v2Error{Type: "error", Code: "runs", Message: err.Error()})
 		}
 		live := h.liveRun()
+		secs := h.coverage.get(ctx, h.querier)
 		for _, row := range rows {
 			r, err := sessionRun(row, live)
 			if err != nil {
 				return encodeV2(v2Error{Type: "error", Code: "runs", Message: err.Error()})
 			}
+			if n, ok := secs[r.ID]; ok && !r.Live && r.EndMS >= r.StartMS {
+				r.Coverage = runCoverageShare(n, r.StartMS, r.EndMS)
+			}
 			runs = append(runs, r)
 		}
 	}
 	return encodeV2(v2RunsMsg{Type: "runs", Runs: runs})
+}
+
+// coverageQuery counts, per run, the seconds that have at least one rollup_1s
+// row: the seconds in which some message arrived.
+const coverageQuery = `SELECT session, count(DISTINCT date_bin(INTERVAL '1 second', time, TIMESTAMP '1970-01-01T00:00:00Z')) AS secs FROM rollup_1s GROUP BY session`
+
+// coverageMaxAge is how long the seconds-with-data counts are reused before the
+// runs list asks InfluxDB again. The query reads every rollup row (well under a
+// second for months of runs), and the clients refresh the list every 30 s.
+const coverageMaxAge = time.Minute
+
+// runCoverage caches the seconds with data per run, shared by every client.
+type runCoverage struct {
+	mu   sync.Mutex
+	at   time.Time
+	secs map[string]int64
+}
+
+// get returns the seconds with data per run, querying again when the counts are
+// older than coverageMaxAge. A failed query keeps the old counts (or none).
+func (c *runCoverage) get(ctx context.Context, q *influxQuerier) map[string]int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.secs != nil && time.Since(c.at) < coverageMaxAge {
+		return c.secs
+	}
+	rows, err := q.query(ctx, coverageQuery, nil)
+	if err != nil {
+		if !errors.Is(err, errNoData) {
+			log.Printf("[photon-server] runs: coverage query failed: %v", err)
+		}
+		return c.secs
+	}
+	secs := make(map[string]int64, len(rows))
+	for _, row := range rows {
+		id, err1 := rowString(row, "session")
+		n, err2 := rowInt(row, "secs")
+		if err1 == nil && err2 == nil {
+			secs[id] = n
+		}
+	}
+	c.secs, c.at = secs, time.Now()
+	return secs
+}
+
+// runCoverageShare is n seconds with data over a run from startMS to endMS, at most
+// 1 and rounded to a thousandth. A run of under a second counts as one second.
+func runCoverageShare(n, startMS, endMS int64) float64 {
+	span := (endMS-startMS)/1000 + 1
+	share := float64(n) / float64(span)
+	if share > 1 {
+		share = 1
+	}
+	return math.Round(share*1000) / 1000
 }
 
 // sessionRun reads one row of the session table. For now the label is the ID, and

@@ -90,6 +90,7 @@ c2::Runs sampleRuns() {
     first.endMs = 1'800'000'600'000;
     first.rev = 0;
     first.live = false;
+    first.coverage = 0.25;
 
     c2::Run second;
     second.id = "run-2";
@@ -269,6 +270,8 @@ void testRunsFields() {
     CHECK(runs->runs[0].rev == 0);
     CHECK(!runs->runs[0].live);
     CHECK(runs->runs[0].startMs == 1'800'000'000'000);
+    CHECK(runs->runs[0].coverage == 0.25);
+    CHECK(runs->runs[1].coverage == 0.0);  // left out for the live run
     CHECK(runs->runs[1].rev == 7);
     CHECK(runs->runs[1].live);
     CHECK(runs->runs[1].endMs == 1'800'001'500'000);

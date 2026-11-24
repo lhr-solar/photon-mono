@@ -283,8 +283,9 @@ type runsReply struct {
 		DBCSHA  string `json:"dbc_sha"`
 		StartMS int64  `json:"start_ms"`
 		EndMS   int64  `json:"end_ms"`
-		Rev     int64  `json:"rev"`
-		Live    bool   `json:"live"`
+		Rev      int64   `json:"rev"`
+		Live     bool    `json:"live"`
+		Coverage float64 `json:"coverage"`
 	} `json:"runs"`
 }
 
@@ -332,7 +333,8 @@ func TestRunsListWithoutRevColumn(t *testing.T) {
 	readInto(t, conn, &reply)
 
 	qs := f.queries()
-	if len(qs) != 2 || qs[1].SQL != `SELECT id, dbc_label, dbc_sha, start, "end" FROM session ORDER BY start DESC` {
+	// The third query is the seconds with data per run (TestRunsListCoverage).
+	if len(qs) < 2 || qs[1].SQL != `SELECT id, dbc_label, dbc_sha, start, "end" FROM session ORDER BY start DESC` {
 		t.Fatalf("queries %+v, want the rev query and then the query without rev", qs)
 	}
 	if len(reply.Runs) != 1 || reply.Runs[0].ID != "run-old" || reply.Runs[0].Rev != 0 {
@@ -354,6 +356,51 @@ func TestRunsListOldSessionWithoutRevIsZero(t *testing.T) {
 	readInto(t, conn, &reply)
 	if len(reply.Runs) != 2 || reply.Runs[0].Rev != 0 || reply.Runs[1].Rev != 4 {
 		t.Fatalf("runs %+v, want revs 0 and 4", reply.Runs)
+	}
+}
+
+// Each run but the live one carries the share of its seconds that have data,
+// from the rollup_1s rows: low for a run that is missing frames. The counts are
+// cached, so a second runs_list does not query them again.
+func TestRunsListCoverage(t *testing.T) {
+	f := &fakeQueries{reply: func(_ context.Context, q fakeQuery) (int, string) {
+		if strings.Contains(q.SQL, "FROM rollup_1s") {
+			return http.StatusOK, `{"session":"run-full","secs":11}` + "\n" +
+				`{"session":"run-gappy","secs":3}` + "\n" +
+				`{"session":"` + tileTestRun + `","secs":1}` + "\n"
+		}
+		return http.StatusOK,
+			`{"id":"run-full","dbc_label":"A","dbc_sha":"a","start":0,"end":9999,"rev":1}` + "\n" +
+				`{"id":"run-gappy","dbc_label":"A","dbc_sha":"a","start":20000,"end":29999,"rev":1}` + "\n" +
+				`{"id":"run-none","dbc_label":"A","dbc_sha":"a","start":40000,"end":49999,"rev":1}` + "\n" +
+				`{"id":"` + tileTestRun + `","dbc_label":"A","dbc_sha":"a","start":60000,"end":69999,"rev":1}` + "\n"
+	}}
+	conn := tileConn(t, newTileHub(t, f, fixedLive(tileTestRun)))
+	for i := 0; i < 2; i++ {
+		sendV2(t, conn, map[string]any{"type": "runs_list"})
+		var reply runsReply
+		readInto(t, conn, &reply)
+		got := map[string]float64{}
+		for _, r := range reply.Runs {
+			got[r.ID] = r.Coverage
+		}
+		// 11 seconds over a 10 s run is capped at 1; 3 of 10 is 0.3; a run with no
+		// rollup rows and the live run carry none.
+		want := map[string]float64{"run-full": 1, "run-gappy": 0.3, "run-none": 0, tileTestRun: 0}
+		for id, w := range want {
+			if got[id] != w {
+				t.Fatalf("pass %d: coverage %v, want %v", i, got, want)
+			}
+		}
+	}
+	n := 0
+	for _, q := range f.queries() {
+		if strings.Contains(q.SQL, "FROM rollup_1s") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d coverage queries for two runs lists, want 1 (cached)", n)
 	}
 }
 

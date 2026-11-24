@@ -106,7 +106,7 @@ A frame with a missing piece is dropped; the decoder waits for the next keyframe
 | `catalog` | S → C | sent after `hello_ack` and whenever the DBCs change; when decoding turns off, an empty one (`sha` `""`, no messages); see below |
 | `subscribe` | C → S | `signals`: catalog signal indexes. Replaces the previous set; `[]` stops live data |
 | `runs_list` | C → S | — |
-| `runs` | S → C | `runs`: `[{id, label, source, device, dbc_sha, start_ms, end_ms, live, rev}]`; `rev` changes when the run's history is rewritten (backfill) |
+| `runs` | S → C | `runs`: `[{id, label, source, device, dbc_sha, start_ms, end_ms, live, rev, coverage}]`; `rev` changes when the run's history is rewritten (backfill); `coverage` (0–1, left out for the live run or when unknown) is the share of the run's seconds with data, from `rollup_1s`, refreshed at most once a minute. The LOGS drawer marks a run under 0.9 as "missing frames" |
 | `tile_request` | C → S | `qid`, `run`, `signal`, `level`, `index` |
 | `tile_cancel` | C → S | `qid` |
 | `tile_error` | S → C | `qid`, `message` |

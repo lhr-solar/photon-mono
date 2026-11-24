@@ -76,6 +76,9 @@ struct Run {
     std::int64_t endMs = 0;
     std::int64_t rev = 0;  // rises when the run's history is rewritten
     bool live = false;
+    // Share of the run's seconds that have data, 0 to 1; 0 when the server did not
+    // say (the live run, or not known). Well below 1 means the run is missing frames.
+    double coverage = 0.0;
 };
 
 // S -> C. The reply to runs_list.
