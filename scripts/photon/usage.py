@@ -22,9 +22,8 @@ USE = f"""Photon is two programs. Run the one you need, and name the use case.
   photon test [go] [native] [e2e] [--config Debug|Release] [--strict]
       go       go vet and the photon-server package tests
       native   ctest in each native tree for --config, and the video decoder glue test
-      e2e      tests/e2e against {DIST}: the CANP source into a server, the server's
-               /v2 hello and the web page in a headless browser. --strict fails
-               on a missing piece instead of skipping it.
+      e2e      tests/e2e against {DIST}: the CANP source into a server, and a station's
+               web page and /v2 hello. --strict fails on a missing piece instead of skipping it.
       No words runs all three.
 
   photon clean [--deps]
