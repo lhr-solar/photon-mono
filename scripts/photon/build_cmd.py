@@ -39,14 +39,13 @@ def bundles(sel: Selection) -> dict:
     Go programs from out/build/go, and the page (the web component) from the web tree.
     The client is the UI only; it talks to photon-server's /v2 socket directly."""
     dbc = str(Path("assets/dbc/carcan_telemcan.dbc"))
-    tracks = str(Path("assets/tracks"))
     out = {}
     if sel.server:
         out["server"] = dict(native=["server"], go=[exe("photon-server"), exe("photon-sshd")], web=False,
                              expect=[exe("photon-server"), exe("photon-sshd"), dbc])
     if sel.client:
         native = ["client"]
-        expect = [dbc, tracks]
+        expect = []
         if sel.desktop:
             native.append("desktop")
             expect += [exe("photon-ui"), str(Path("assets/fonts")), str(Path("assets/maps3d.html"))]
@@ -55,7 +54,7 @@ def bundles(sel: Selection) -> dict:
         out["client"] = dict(native=native, go=[], web=sel.web, expect=expect)
     if sel.server and sel.client and sel.web:
         out["station"] = dict(native=["server", "client"], go=[exe("photon-server"), exe("photon-sshd")], web=True,
-                              expect=[exe("photon-server"), dbc, tracks,
+                              expect=[exe("photon-server"), dbc,
                                       str(Path("ui/photon.html")), str(Path("ui/models"))])
     if sel.tools:
         out["tools"] = dict(native=["tools"], go=[exe("photon-observer")], web=False,

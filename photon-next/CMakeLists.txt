@@ -32,7 +32,7 @@ project(photon-next VERSION 0.1.0 LANGUAGES C CXX)
 # Binaries stay in the build tree. Runnable bundles come from install components,
 # which the repo's photon build installs into out/dist (see README):
 #   server   assets/dbc
-#   client   assets/dbc, assets/tracks
+#   client   (the UI only; its assets come from the desktop and web components)
 #   desktop  photon-ui, assets/fonts, assets/models, assets/maps3d.*
 #   web      ui/ (the page and its models)
 #   tools    photon-export
@@ -122,7 +122,6 @@ else()
     # Defines BUILD_TESTING, which adds tests/native below.
     include(CTest)
     install(DIRECTORY assets/dbc DESTINATION assets COMPONENT server)
-    install(DIRECTORY assets/dbc assets/tracks DESTINATION assets COMPONENT client)
     add_subdirectory(photon)
     add_subdirectory(tools/photon-export)
     if(PHOTON_NATIVE_UI)
