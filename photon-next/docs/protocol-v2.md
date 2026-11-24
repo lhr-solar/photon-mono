@@ -114,6 +114,8 @@ A frame with a missing piece is dropped; the decoder waits for the next keyframe
 | `video_seek` | C → S | `qid`, `t_ms` |
 | `video_status` | S → C | `mode`, `t_ms`, `clock` (provenance), optional `qid` (after a seek), optional `gap` `{from_ms, to_ms, reason}`: `none` (no video recorded then; show "No video recorded HH:MM:SS–HH:MM:SS"), `archived` (stored elsewhere, not on the server), `stale` (live: camera silent since `from_ms`, `to_ms` 0). Replay keeps following the timeline through a gap; a plain status follows when video flows again |
 | `ping` / `pong` | both | `t_ms`; every 1 s, socket closed after 5 s silent |
+| `export_ticket_request` | C → S | — (answered with `error` `history_off` when the server has no InfluxDB) |
+| `export_ticket` | S → C | `ticket`, `ttl_ms` (60000): one use of `GET /export.csv`, below |
 | `error` | S → C | `code`, `message` |
 | `downlink` | C → S | **reserved**: a payload for the car, sent back over its :6100 socket |
 
@@ -162,6 +164,25 @@ A frame with a missing piece is dropped; the decoder waits for the next keyframe
   RS256 signature against the team's Access certs and its `aud` against the application tag; the
   user is the token's `email`.
 - **LAN listener:** `hello.token` must match the configured token (`PHOTON_PASSWORD` today).
+
+## CSV export (`GET /export.csv`)
+The LOGS drawer's Export CSV. A browser download cannot carry the hello token, so the client first sends
+`export_ticket_request` on its `/v2` socket and puts the `ticket` it gets in the URL. A ticket works once and
+for 60 s; it is tied to the user that asked for it. Behind Cloudflare the request also needs
+`Cf-Access-Jwt-Assertion`, as `/v2` does.
+
+`GET /export.csv?ticket=…&session=<run>&level=<n>&sig=Message.Signal[&sig=…]` (or `signals=all` instead of
+`sig`):
+- `level` is a tile level (`hello_ack.levels`): `0` is every raw sample; a higher level gives one row per
+  bucket of that width, read from `rollup_1s` from 1 s up (falling back to the frame rows, as tiles do).
+- The reply is `text/csv`, `Content-Disposition: attachment; filename="<run>.csv"` (`<run>-<bucket>ms.csv`
+  when not raw), long format in the signals' units:
+  - level 0: `t_ms,message,signal,unit,value`
+  - level > 0: `t_ms,message,signal,unit,value,min,max` (`value` is the bucket mean)
+- Signals are read one after another, each streamed from InfluxDB, under the same query cap as tiles.
+- Errors before any row: 401 (ticket missing, used or expired), 403 (Cloudflare Access), 400 (bad
+  `session`, `level` or signal name), 404 (no such run), 503 (history or decoding off). A query that fails
+  part-way aborts the response, so the download fails instead of looking complete.
 
 ## Run upload (HTTPS, same login)
 1. `POST /v2/uploads` `{device, label, bytes, sha256}` → `{upload_id}`

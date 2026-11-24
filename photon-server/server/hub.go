@@ -46,6 +46,7 @@ type hub struct {
 	tilesServed atomic.Uint64   // tile requests answered
 	tileStalls  atomic.Uint64   // streaming tiles stopped because the client read nothing
 	spans       runSpans        // the spans of runs, read from the session table
+	tickets     *exportTickets  // one-time tickets for /export.csv
 
 	video       *VideoStore   // the video clients read; nil when there is none
 	videoFrames atomic.Uint64 // video frames queued for clients
@@ -86,6 +87,7 @@ func newHub(cfg *Config, gate *ClientGate, liveRun func() string, ring *liveRing
 		video:        video,
 		tiles:        newTileCache(),
 		spans:        runSpans{m: make(map[string]cachedSpan)},
+		tickets:      newExportTickets(),
 		helloTimeout: v2HelloTimeout,
 		idleTimeout:  v2IdleTimeout,
 		clients:      make(map[*v2Client]struct{}),
@@ -142,6 +144,9 @@ func (h *hub) handler(cf bool) http.Handler {
 	mux.HandleFunc("GET /v2", func(w http.ResponseWriter, r *http.Request) {
 		h.serveWS(w, r, cf)
 	})
+	mux.HandleFunc("GET /export.csv", func(w http.ResponseWriter, r *http.Request) {
+		h.serveExport(w, r, cf)
+	})
 	if h.webDir != "" {
 		mux.Handle("/", http.FileServer(http.Dir(h.webDir)))
 	}
@@ -182,6 +187,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
 	}
 	c := newV2Client(conn)
 	c.hub = h
+	c.user = user
 	h.register(c, user)
 	go c.writeLoop()
 	go c.pushLive(h)
@@ -299,7 +305,8 @@ func (h *hub) closeClients(ctx context.Context) {
 // goroutine writes to conn; everything else queues on one of the three queues.
 type v2Client struct {
 	conn    *wsConn
-	hub     *hub        // the hub the client is on; set before its reader starts
+	hub     *hub          // the hub the client is on; set before its reader starts
+	user    string        // who logged in, as hello_ack names them
 	control chan outMsg   // replies and catalogs; sent first
 	live    chan outMsg   // LiveSamples, Gap and tile pieces; the sender waits when full
 	bulk    chan outMsg   // bulk data such as video; sent when the others are empty
@@ -490,6 +497,8 @@ func (c *v2Client) handle(typ wsMessageType, data []byte) {
 		c.subscribeVideo(data)
 	case "video_seek":
 		c.seekVideo(data)
+	case "export_ticket_request":
+		c.startExportTicket()
 	case "":
 		c.enqueueError("unknown_type", "message has no type")
 	default:
