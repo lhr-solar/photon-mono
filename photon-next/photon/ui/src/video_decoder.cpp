@@ -1187,6 +1187,8 @@ void blitDecodedVideo(ImVec2 avail) {
 }
 
 // The gap the server reported, over the picture: there is no video at this time.
+// The panel is blanked first, so the last decoded picture (often from another
+// time or another run) does not pass for this one.
 static void drawVideoGapOverlay(const ClientArena& arena, ImVec2 a, ImVec2 b) {
     if (!arena.video.gap) {
         return;
@@ -1195,6 +1197,7 @@ static void drawVideoGapOverlay(const ClientArena& arena, ImVec2 a, ImVec2 b) {
     const ImVec2 ts = ImGui::CalcTextSize(text.c_str());
     const ImVec2 c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, b, theme::u32(theme::background()));
     dl->AddRectFilled(ImVec2(c.x - ts.x * 0.5f - 12.0f, c.y - ts.y * 0.5f - 8.0f),
                       ImVec2(c.x + ts.x * 0.5f + 12.0f, c.y + ts.y * 0.5f + 8.0f),
                       theme::u32(theme::withAlpha(theme::background(), 0.88f)), 6.0f);
