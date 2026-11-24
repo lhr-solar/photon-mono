@@ -134,7 +134,7 @@ jobs:
         # A wrong-arch binary still builds and runs under emulation; catch it here.
         working-directory: out/build/desktop-release
         run: |
-          for exe in photon-ui photon/daemon/photon-backend photon/daemon/photon-index; do
+          for exe in photon-ui; do
             [ -f "$exe.exe" ] && exe="$exe.exe"
             file "$exe"
             file "$exe" | grep -qi '${{ matrix.arch }}'

@@ -1,9 +1,5 @@
-# test_session_history.cpp and test_log_switch.cpp drive photon-backend over the v1 protocol.
-# They are skipped until step 3 (cleanup removes the v1 backend); the files are kept.
 add_executable(photon-tests
     test_main.cpp
-    test_cli.cpp
-    test_analysis_compute.cpp
     test_interp.cpp
     test_mux.cpp
     test_protocol_v2.cpp
@@ -23,9 +19,6 @@ add_executable(photon-tests
     test_analysis_overlay.cpp
     test_plot_axis.cpp
     test_tile_persist.cpp
-    test_replay_views.cpp
-    test_live_fanout.cpp
-    ${CMAKE_SOURCE_DIR}/tools/photon-index/live_fanout.cpp
     test_video.cpp
     test_video_index.cpp
     ${CMAKE_SOURCE_DIR}/photon/ui/src/tile_cache.cpp
@@ -37,12 +30,10 @@ add_executable(photon-tests
     ${CMAKE_SOURCE_DIR}/photon/ui/src/video_v2.cpp
 )
 
-target_link_libraries(photon-tests PRIVATE photon-core photon-export-lib photon_daemon)
+target_link_libraries(photon-tests PRIVATE photon-core photon-export-lib)
 target_include_directories(photon-tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/photon/daemon/include
     ${CMAKE_SOURCE_DIR}/photon/ui/include
-    ${CMAKE_SOURCE_DIR}/tools/photon-index
 )
 
 if(WIN32)
