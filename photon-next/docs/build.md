@@ -12,8 +12,6 @@ ctest --preset desktop-debug
 
 | Binary | Path in `..\out\build\<preset>` |
 | --- | --- |
-| `photon-backend` | `photon/daemon/photon-backend.exe` |
-| `photon-index` | `photon/daemon/photon-index.exe` |
 | `photon-ui` | `photon-ui.exe` (desktop presets) |
 | `photon-export` | `tools/photon-export/photon-export.exe` |
 | `photon-tests` | `tests/photon-tests.exe` |
@@ -26,15 +24,15 @@ Each program installs with the assets it reads at runtime, so an installed copy 
 
 | Component | Installs |
 | --- | --- |
-| `server` | `photon-index`, `assets/dbc` |
-| `client` | `photon-backend`, `assets/dbc`, `assets/tracks` |
+| `server` | `assets/dbc` |
+| `client` | nothing of its own; the client bundle is `desktop` and/or `web` |
 | `desktop` | `photon-ui`, `assets/fonts`, `assets/models`, `assets/maps3d.html`, `assets/maps3d.js` |
 | `web` | `ui/photon.{html,js,wasm,data}`, `ui/models` (from the `web-release` tree) |
 | `tools` | `photon-export` |
 | `symbols` | the `.pdb` beside each of the above, where the link made one |
 
 ```powershell
-cmake --install ..\out\build\desktop-debug --component client --prefix C:\photon-client
+cmake --install ..\out\build\desktop-debug --component desktop --prefix C:\photon-client
 ```
 
 ## WASM page
@@ -57,30 +55,15 @@ cmake --build --preset web-release
 
 `photon build` also stamps one cache token into the html and js and checks the JS glue against the wasm (`scripts/photon/web.py`), so prefer it. Outputs: `../out/build/web-release/photon.{html,js,wasm,data}` and `models/`, and the `web` component installed into the client bundle's `ui/`.
 
-Serve: `.\web\scripts\serve.ps1`, open `http://127.0.0.1:8080/photon.html` (never `file://`). Headless protocol check: `python .\web\scripts\smoke_ws.py`.
-
-## photon-backend flags
-
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| `--ws-port` | `8765` | WebSocket listen port (always bound to `127.0.0.1`) |
-| `--daq-host` | `127.0.0.1` | Default CANP fan-out host for `select_source daq_tcp` |
-| `--daq-port` | `6500` | Default CANP fan-out port |
-| `--source` | `daq_tcp` | `daq_tcp` (photon-server), `log_replay`, or `pcan` |
-| `--no-live-tail` | off | Do not write a TSDB (PC `photon-index` owns the store) |
-| `--password` | `PHOTON_PASSWORD` | Shared secret for photon-server fan-out / video / observer |
+Serve: `.\web\scripts\serve.ps1`, open `http://127.0.0.1:8080/photon.html` (never `file://`). The page connects to `ws://127.0.0.1:6900/v2`, so start `photon server` first.
 
 ## photon-ui (native desktop client)
 
-Same ImGui sources as the WASM page. Flags: `--ws URL`, `--password P`, `--shared`/`--private`, `--screen ID`, `--quit-after-ms N` (smoke-test hook: prints `timed quit` + `shutdown ok`).
-
-## photon-index
-
-Historical: `--logs DIR --out DIR` indexes VSD1 into a TSDB session. Live PC ingest: `--live-fanout HOST:PORT --out DIR` writes `data/tsdb` from photon-server CANP fan-out. Also `--bench` / `--retention`; see `--help`.
+Same ImGui sources as the WASM page. Flags: `--ws URL` (default `ws://127.0.0.1:6900/v2`), `--password P`, `--shared`/`--private`, `--screen ID`, `--quit-after-ms N` (smoke-test hook: prints `timed quit` + `shutdown ok`).
 
 ## photon-export
 
-Reads a TSDB session, writes Parquet: `--store DIR --session ID --out FILE --signals LIST` (or `--all-signals`). Library `photon-export-lib` is also linked by the daemon CSV path and tests.
+Reads a TSDB session, writes Parquet: `--store DIR --session ID --out FILE --signals LIST` (or `--all-signals`). Library `photon-export-lib` is also linked by the tests.
 
 ## Screens
 

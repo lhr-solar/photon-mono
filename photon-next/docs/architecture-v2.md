@@ -1,6 +1,6 @@
 # Photon client architecture v2
 
-**Status:** draft, agreed 2026-11-22. Nothing here is built yet unless it says so.
+**Status:** draft, agreed 2026-11-22; `photon-backend` retired 2026-11-23. Nothing here is built yet unless it says so.
 Wire format: [protocol-v2.md](protocol-v2.md). Server pipeline background: the photon-server handoff
 (ingest pool → decoder → aggregator → InfluxDB + live ring).
 
@@ -98,4 +98,4 @@ is no gap and no re-query.
 6. **Video** on the shared socket.
 7. **Later:** CSV export, downlink, analysis.
 
-`photon-backend` retires after steps 4 and 5.
+`photon-backend` was retired on 2026-11-23.
