@@ -95,8 +95,8 @@ func main() {
 	defer videoStore.Close()
 
 	vstats := videoStore.Stats()
-	log.Printf("[photon-server] Video store initialized: %d segments recovered, %d bytes on disk, %d GOP rows",
-		vstats.SegmentCount, vstats.BytesStored, len(videoStore.PointerRows()))
+	log.Printf("[photon-server] Video store initialized: %d segments recovered, %d bytes on disk",
+		vstats.SegmentCount, vstats.BytesStored)
 
 	// RTP/RTCP clock alignment. Until a sender report arrives, video NALs are
 	// stamped with receive time and labelled as such, so a caller can tell an
@@ -112,12 +112,6 @@ func main() {
 		log.Fatalf("[photon-server] Failed to bind ingress listener on %s: %v", cfg.IngressAddr(), err)
 	}
 	defer ingressListener.Close()
-
-	clientListener, err := net.Listen("tcp", cfg.ClientAddr())
-	if err != nil {
-		log.Fatalf("[photon-server] Failed to bind client listener on %s: %v", cfg.ClientAddr(), err)
-	}
-	defer clientListener.Close()
 
 	observerListener, err := net.Listen("tcp", cfg.ObserverAddr())
 	if err != nil {
@@ -137,12 +131,6 @@ func main() {
 	}
 	defer videoIngressTCP.Close()
 
-	videoClientListener, err := net.Listen("tcp", cfg.VideoClientAddr())
-	if err != nil {
-		log.Fatalf("[photon-server] Failed to bind video client listener on %s: %v", cfg.VideoClientAddr(), err)
-	}
-	defer videoClientListener.Close()
-
 	// A missing RTCP socket degrades timestamping to receive time; it is not
 	// worth refusing to record video over.
 	videoRTCP, rtcpErr := openVideoIngress(cfg.VideoRTCPAddr())
@@ -154,29 +142,12 @@ func main() {
 	}
 
 	log.Printf("[photon-server] Ingress listening on %s (TCP CANP)", cfg.IngressAddr())
-	log.Printf("[photon-server] Client fan-out listening on %s (TCP)", cfg.ClientAddr())
 	log.Printf("[photon-server] Observer telemetry listening on %s (TCP JSON)", cfg.ObserverAddr())
 	log.Printf("[photon-server] Video ingress listening on %s (UDP RTP/H.264 PT=96)", cfg.VideoIngressAddr())
 	log.Printf("[photon-server] Video ingress listening on %s (TCP length-prefixed RTP, Oracle pipe)", cfg.VideoIngressAddr())
 	if rtcpErr == nil {
 		log.Printf("[photon-server] Video RTCP listening on %s (UDP sender reports)", cfg.VideoRTCPAddr())
 	}
-	log.Printf("[photon-server] Video clients listening on %s (TCP live/replay/locate/range)", cfg.VideoClientAddr())
-
-	var videoUdp net.PacketConn
-	var udpErr error
-	if cfg.VideoUdpPort != 0 {
-		videoUdp, udpErr = openVideoIngress(cfg.VideoUdpAddr())
-		if udpErr != nil {
-			log.Printf("[photon-server] Could not bind video UDP fan-out on %s: %v", cfg.VideoUdpAddr(), udpErr)
-		} else {
-			defer videoUdp.Close()
-			log.Printf("[photon-server] Video fan-out listening on %s (UDP live NALs)", cfg.VideoUdpAddr())
-		}
-	} else {
-		log.Printf("[photon-server] Video UDP fan-out off")
-	}
-	log.Printf("[photon-server] TSDB root %s", cfg.TsdbRoot())
 
 	password, generated := EnsurePassword(cfg.Password)
 	cfg.Password = password
@@ -189,14 +160,6 @@ func main() {
 
 	log.Printf("[photon-server] Ready to process streams. Press Ctrl+C or send SIGTERM to shutdown.")
 
-	liveWriter := startLiveWriter(cfg)
-	defer liveWriter.Stop()
-
-	localUI := startLocalUI(cfg)
-	defer localUI.Stop()
-
-	clients := NewClientTracker()
-	
 	pool := newBatchPool(cfg.Ingest.count(), cfg.Ingest.bufferSize())
 	log.Printf("[photon-server] Ingest pool %s", cfg.Ingest)
 
@@ -286,20 +249,12 @@ func main() {
 		listenForIngress(ctx, ingressListener, &ingressConnWg, pool, cfg.Ingest.Latency)
 	}()
 
-	// Client fan-out listener & connection tracking
-	var clientConnWg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		listenForClients(ctx, clientListener, store, clients, gate, &clientConnWg)
-	}()
-
 	// Observer telemetry listener & connection tracking
 	var observerConnWg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		listenForObservers(ctx, observerListener, startedAt, store, clients, pool, videoStore, canConfig, gate, &observerConnWg)
+		listenForObservers(ctx, observerListener, startedAt, store, pool, videoStore, canConfig, gate, &observerConnWg)
 	}()
 
 	// Video RTP/H.264 ingress (UDP local/WG + TCP Oracle pipe)
@@ -324,28 +279,11 @@ func main() {
 		}()
 	}
 
-	// Video live/replay clients
-	var videoClientWg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		listenVideoClients(ctx, videoClientListener, videoStore, gate, &videoClientWg)
-	}()
-
-	if videoUdp != nil {
-		udpFan := NewVideoUdpFanout(videoUdp, videoStore, password)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			udpFan.Run(ctx)
-		}()
-	}
-
 	// Periodic compaction loop
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		compactionLoop(ctx, store, clients)
+		compactionLoop(ctx, store)
 	}()
 
 	// Wait for shutdown signal
@@ -358,14 +296,12 @@ func main() {
 
 	// Stop accepting new connections
 	_ = ingressListener.Close()
-	_ = clientListener.Close()
 	_ = observerListener.Close()
 	_ = videoIngress.Close()
 	_ = videoIngressTCP.Close()
 	if rtcpErr == nil {
 		_ = videoRTCP.Close()
 	}
-	_ = videoClientListener.Close()
 	stopV2()
 
 	// Wait for existing ingress readers to finish reading and close ingress channel
@@ -383,9 +319,7 @@ func main() {
 	done := make(chan struct{})
 	go func() {
 		wg.Wait()
-		clientConnWg.Wait()
 		observerConnWg.Wait()
-		videoClientWg.Wait()
 		videoIngressTCPWg.Wait()
 		close(done)
 	}()
@@ -499,9 +433,9 @@ func readIngressConnection(ctx context.Context, conn net.Conn, pool *batchPool, 
 	}
 }
 
-func compactionLoop(ctx context.Context, store *StreamStore, tracker *ClientTracker) {
+func compactionLoop(ctx context.Context, store *StreamStore) {
 	// A finished segment is only removable after its frames are in Influx.
 	// That upload is not running, so the files stay on disk.
-	log.Printf("[photon-server] keeping segment files (latest=%d readers=%d)", store.LatestID(), tracker.Count())
+	log.Printf("[photon-server] keeping segment files (latest=%d)", store.LatestID())
 	<-ctx.Done()
 }

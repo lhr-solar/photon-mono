@@ -72,19 +72,8 @@ var (
 		"file_z", "bytes_z", "sha256", "compressed_at", "uploaded_at"}
 )
 
-// Sentinels that stop a scan early. errFound and errPassed are internal to a
-// read; errStopScan ends a recovery scan at the first record out of order.
-var (
-	errStopScan = errors.New("stop scan")
-	errFound    = errors.New("found")
-	errPassed   = errors.New("passed the message")
-)
-
-// checkpoint says the record with this ID starts at offset in its chunk.
-type checkpoint struct {
-	id     MessageID
-	offset int64
-}
+// errStopScan ends a recovery scan at the first record out of order.
+var errStopScan = errors.New("stop scan")
 
 // chunkArchive is where a compressed chunk's copy is, and what the manifest says
 // about it.
@@ -115,12 +104,6 @@ type chunk struct {
 	missing    bool  // the file is not on disk
 	listed     bool  // in the store's chunk list
 	f          *os.File
-	// checkpoints are sparse: about one every checkpointEvery bytes, the first at
-	// offset 0. They are complete when cpReady is set. The active chunk keeps
-	// them up to date as it grows. A sealed chunk from an earlier start gets them
-	// on its first read.
-	checkpoints []checkpoint
-	cpReady     bool
 }
 
 // plain reports whether the chunk is an ordinary .seg file that can be read.
@@ -145,15 +128,6 @@ func (c *chunk) readPath() string {
 		return c.archive.zpath
 	}
 	return c.path
-}
-
-// checkpointFor returns the last checkpoint at or before message id.
-func (c *chunk) checkpointFor(id MessageID) checkpoint {
-	i := sort.Search(len(c.checkpoints), func(i int) bool { return c.checkpoints[i].id > id }) - 1
-	if i < 0 {
-		return checkpoint{id: c.firstID}
-	}
-	return c.checkpoints[i]
 }
 
 func (c *chunk) entry() manifestChunk {
@@ -223,9 +197,6 @@ func (w *runWriter) appendFrame(frame []byte, id MessageID) (c *chunk, written, 
 	}
 
 	writeUnix := int64(binary.BigEndian.Uint32(frame[16:20]))
-	if checkpointDue(c.checkpoints, c.bytes) {
-		c.checkpoints = append(c.checkpoints, checkpoint{id: id, offset: c.bytes})
-	}
 	if c.records == 0 {
 		c.firstID, c.firstWrite = id, writeUnix
 	}
@@ -269,7 +240,6 @@ func (w *runWriter) newChunk(firstID MessageID) (int64, error) {
 		state:   chunkStateActive,
 		firstID: firstID,
 		f:       f,
-		cpReady: true,
 	}
 	w.chunks = append(w.chunks, c)
 	w.active = c
@@ -473,7 +443,6 @@ func recoverChunk(c *chunk) error {
 		records               int
 		first, last           MessageID
 		firstWrite, lastWrite int64
-		cps                   []checkpoint
 	)
 	_, err = scanRecordFile(c.path, 0, size, scanBufferBytes, func(off int64, id MessageID, writeUnix uint32, payload []byte) error {
 		if records > 0 && id != last+1 {
@@ -481,9 +450,6 @@ func recoverChunk(c *chunk) error {
 		}
 		if records == 0 {
 			first, firstWrite = id, int64(writeUnix)
-		}
-		if checkpointDue(cps, off) {
-			cps = append(cps, checkpoint{id: id, offset: off})
 		}
 		records++
 		last, lastWrite = id, int64(writeUnix)
@@ -516,8 +482,6 @@ func recoverChunk(c *chunk) error {
 		c.firstWrite, c.lastWrite = firstWrite, lastWrite
 	}
 	c.bytes = good
-	c.checkpoints = cps
-	c.cpReady = true
 	return nil
 }
 
@@ -542,104 +506,6 @@ func isTornTail(path string, good, size int64) (bool, error) {
 	}
 	n := int64(binary.BigEndian.Uint32(header[4:8]))
 	return good+frameHeaderBytes+n >= size, nil
-}
-
-// buildCheckpoints reads a sealed chunk once to find its checkpoints. It checks
-// the records against the manifest: the same count, IDs running on from firstID,
-// and the last one lastID.
-func buildCheckpoints(c *chunk) ([]checkpoint, error) {
-	var cps []checkpoint
-	records := 0
-	var last MessageID
-	_, err := scanRecordFile(c.path, 0, c.bytes, scanBufferBytes, func(off int64, id MessageID, _ uint32, _ []byte) error {
-		want := c.firstID + MessageID(records)
-		if id != want {
-			return fmt.Errorf("chunk %s: message %d where %d was expected", c.file, id, want)
-		}
-		if checkpointDue(cps, off) {
-			cps = append(cps, checkpoint{id: id, offset: off})
-		}
-		records++
-		last = id
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if records != c.records || (records > 0 && last != c.lastID) {
-		return nil, fmt.Errorf("chunk %s holds %d records ending at message %d; its manifest says %d ending at %d",
-			c.file, records, last, c.records, c.lastID)
-	}
-	return cps, nil
-}
-
-// checkpointDue reports whether a record at off needs a checkpoint, given the
-// checkpoints so far.
-func checkpointDue(cps []checkpoint, off int64) bool {
-	return len(cps) == 0 || off-cps[len(cps)-1].offset >= checkpointEvery
-}
-
-// readChunkRecord reads message want from the chunk file at path. Reading starts
-// at off, which holds message from; limit is the end of the whole records. It
-// returns the message and the offset after it.
-func readChunkRecord(path string, from MessageID, off int64, want MessageID, limit int64) (Message, int64, error) {
-	if from == want {
-		return readRecordAt(path, off, want)
-	}
-	var (
-		msg   Message
-		next  int64
-		found bool
-	)
-	_, err := scanRecordFile(path, off, limit, forwardReadBytes, func(o int64, id MessageID, _ uint32, payload []byte) error {
-		if id < want {
-			return nil
-		}
-		if id > want {
-			return errPassed
-		}
-		msg = Message{ID: id, Payload: append([]byte(nil), payload...)}
-		next = o + frameHeaderBytes + int64(len(payload))
-		found = true
-		return errFound
-	})
-	if err != nil && !errors.Is(err, errFound) && !errors.Is(err, errPassed) {
-		return Message{}, 0, err
-	}
-	if !found {
-		return Message{}, 0, fmt.Errorf("message %d is not in %s", want, path)
-	}
-	return msg, next, nil
-}
-
-// readRecordAt reads the record at off, which must hold message want.
-func readRecordAt(path string, off int64, want MessageID) (Message, int64, error) {
-	f, err := openChunkFile(path)
-	if err != nil {
-		return Message{}, 0, err
-	}
-	defer f.Close()
-	header := make([]byte, frameHeaderBytes)
-	if _, err := f.ReadAt(header, off); err != nil {
-		return Message{}, 0, err
-	}
-	if binary.BigEndian.Uint32(header[0:4]) != frameMagic {
-		return Message{}, 0, fmt.Errorf("message %d: invalid frame magic in %s", want, path)
-	}
-	n := int(binary.BigEndian.Uint32(header[4:8]))
-	frame := make([]byte, frameHeaderBytes+n)
-	copy(frame, header)
-	if _, err := f.ReadAt(frame[frameHeaderBytes:], off+frameHeaderBytes); err != nil {
-		return Message{}, 0, err
-	}
-	msg, err := decodeFrame(frame)
-	if err != nil {
-		return Message{}, 0, fmt.Errorf("message %d: %w", want, err)
-	}
-	if msg.ID != want {
-		return Message{}, 0, fmt.Errorf("message %d: %s holds message %d at byte %d", want, path, msg.ID, off)
-	}
-	return msg, off + int64(len(frame)), nil
 }
 
 // listRunFolders returns the names of the run folders under segmentsDir, in name

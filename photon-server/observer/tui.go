@@ -33,7 +33,7 @@ type metadata struct {
 	Goroutines  int       `json:"goroutines"`
 	MemoryBytes uint64    `json:"memory_bytes"`
 	Ingress     ingress   `json:"ingress"`
-	Clients     clients   `json:"clients"`
+	V2          v2Meta    `json:"v2"`
 	Queue       queue     `json:"queue"`
 	Storage     storage   `json:"storage"`
 	Video       videoMeta `json:"video"`
@@ -75,7 +75,6 @@ type videoMeta struct {
 	Listening     bool   `json:"listening"`
 	BytesStored   uint64 `json:"bytes_stored"`
 	SegmentCount  int    `json:"segment_count"`
-	LiveClients   int    `json:"live_clients"`
 	LastReceiveMS int64  `json:"last_receive_ms"`
 }
 
@@ -102,16 +101,25 @@ type client struct {
 	WriteFailures uint64 `json:"write_failures"`
 }
 
-type clients struct {
-	Active         int      `json:"active"`
-	Total          uint64   `json:"total"`
-	Bytes          uint64   `json:"bytes"`
-	Messages       uint64   `json:"messages"`
-	MaxLag         uint64   `json:"max_lag"`
-	LastSendMS     int64    `json:"last_send_ms"`
-	WriteFailures  uint64   `json:"write_failures"`
-	AcceptFailures uint64   `json:"accept_failures"`
-	Clients        []client `json:"clients"`
+// v2Meta is the protocol v2 part of the server's metadata. The old client
+// fan-out is gone, so the observer's client pane shows these counts.
+type v2Meta struct {
+	LANListening    bool   `json:"lan_listening"`
+	CFListening     bool   `json:"cf_listening"`
+	Clients         int    `json:"clients"`
+	AuthFailures    uint64 `json:"auth_failures"`
+	LiveRingFrames  int    `json:"live_ring_frames"`
+	LiveRingHead    uint64 `json:"live_ring_head"`
+	LiveSubscribers int    `json:"live_subscribers"`
+	LiveGaps        uint64 `json:"live_gaps"`
+	LiveSamplesSent uint64 `json:"live_samples_sent"`
+	TilesServed     uint64 `json:"tiles_served"`
+	TileStalls      uint64 `json:"tile_stalls"`
+	TileCacheBytes  int64  `json:"tile_cache_bytes"`
+	VideoClients    int    `json:"video_clients"`
+	VideoFrames     uint64 `json:"video_frames"`
+	VideoBytes      uint64 `json:"video_bytes"`
+	VideoSkips      uint64 `json:"video_skips"`
 }
 
 type queue struct {
@@ -416,34 +424,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.rateLen++
 				}
 			}
-			if seconds > 0 && msg.Clients.Bytes >= m.data.Clients.Bytes &&
-				msg.Clients.Messages >= m.data.Clients.Messages {
+			if seconds > 0 && msg.V2.VideoBytes >= m.data.V2.VideoBytes &&
+				msg.V2.LiveSamplesSent >= m.data.V2.LiveSamplesSent {
 				m.prevClientByteRate = m.clientByteRate
 				m.prevClientMessageRate = m.clientMessageRate
-				m.clientByteRate = float64(msg.Clients.Bytes-m.data.Clients.Bytes) / seconds
-				m.clientMessageRate = float64(msg.Clients.Messages-m.data.Clients.Messages) / seconds
+				m.clientByteRate = float64(msg.V2.VideoBytes-m.data.V2.VideoBytes) / seconds
+				m.clientMessageRate = float64(msg.V2.LiveSamplesSent-m.data.V2.LiveSamplesSent) / seconds
 			}
 		}
 		m.clientGeneration++
-		for _, client := range msg.Clients.Clients {
-			rate, exists := m.clientRates[client.ID]
-			if !exists {
-				rate = &clientRate{}
-				m.clientRates[client.ID] = rate
-			}
-			if exists && seconds > 0 && client.Bytes >= rate.bytes && client.Messages >= rate.messages {
-				rate.prevByteRate = rate.byteRate
-				rate.byteRate = float64(client.Bytes-rate.bytes) / seconds
-				rate.rate = float64(client.Messages-rate.messages) / seconds
-				rate.points[rate.at] = tslc.TimePoint{Time: msg.CurrentTime, Value: rate.byteRate / 1024}
-				rate.at = (rate.at + 1) % len(rate.points)
-				if rate.len < len(rate.points) {
-					rate.len++
-				}
-			}
-			rate.bytes, rate.messages = client.Bytes, client.Messages
-			rate.generation = m.clientGeneration
-		}
 		for id, rate := range m.clientRates {
 			if rate.generation != m.clientGeneration {
 				delete(m.clientRates, id)
@@ -865,11 +854,9 @@ func (m *model) resizeQueueBar() {
 }
 
 func (m *model) setClientRows() {
-	rows := make([]table.Row, 0, len(m.data.Clients.Clients))
-	for _, client := range m.data.Clients.Clients {
-		rows = append(rows, table.Row{client.ID})
-	}
-	m.clientTable.SetRows(rows)
+	// The server sends no per-client list any more (protocol v2 clients are
+	// counted in the summary), so the table stays empty.
+	m.clientTable.SetRows(nil)
 }
 
 func (m *model) setFocus() {
@@ -1252,27 +1239,30 @@ func (m model) packetDetails() string {
 }
 
 func (m model) clientSummary() string {
-	lastSend := "Never"
-	if m.data.Clients.LastSendMS > 0 {
-		lastSend = time.UnixMilli(m.data.Clients.LastSendMS).Local().Format("15:04:05")
+	v := m.data.V2
+	lanState := "off"
+	if v.LANListening {
+		lanState = "listening"
+	}
+	cfState := "off"
+	if v.CFListening {
+		cfState = "listening"
 	}
 	return lipgloss.JoinVertical(lipgloss.Left,
-		title.Render("Clients"),
-		styledRow("Active", fmt.Sprint(m.data.Clients.Active),
-			metricStyle(m.data.Clients.Active > 0, green)),
-		row("Total", fmt.Sprint(m.data.Clients.Total)),
-		styledRow("Sent", formatBytes(m.data.Clients.Bytes),
-			metricStyle(m.data.Clients.Bytes > 0, text)),
-		row("Messages", fmt.Sprint(m.data.Clients.Messages)),
-		styledRow("Max Lag", fmt.Sprint(m.data.Clients.MaxLag),
-			metricStyle(m.data.Clients.MaxLag > 0, lagColor(m.data.Clients.MaxLag))),
-		row("Last Send", lastSend),
-		styledRow("Failures", fmt.Sprintf("%d write  %d accept",
-			m.data.Clients.WriteFailures, m.data.Clients.AcceptFailures),
-			metricStyle(m.data.Clients.WriteFailures+m.data.Clients.AcceptFailures > 0, red)),
+		title.Render("Clients (v2)"),
+		styledRow("LAN", lanState, metricStyle(v.LANListening, green)),
+		styledRow("Cloudflare", cfState, metricStyle(v.CFListening, green)),
+		styledRow("Connected", fmt.Sprint(v.Clients), metricStyle(v.Clients > 0, green)),
+		styledRow("Auth fails", fmt.Sprint(v.AuthFailures), metricStyle(v.AuthFailures > 0, red)),
+		row("Live ring", fmt.Sprintf("%d frames, head %d", v.LiveRingFrames, v.LiveRingHead)),
+		row("Live subs", fmt.Sprint(v.LiveSubscribers)),
+		styledRow("Live gaps", fmt.Sprint(v.LiveGaps), metricStyle(v.LiveGaps > 0, red)),
+		row("Tiles", fmt.Sprintf("%d served, %d stalls", v.TilesServed, v.TileStalls)),
+		styledRow("Video", fmt.Sprintf("%d clients, %d skips", v.VideoClients, v.VideoSkips),
+			metricStyle(v.VideoClients > 0, green)),
 		styledRow("Rate", fmt.Sprintf("%s  %s",
-			rateText(m.clientByteRate/1024, m.prevClientByteRate/1024, "KiB/s"),
-			rateText(m.clientMessageRate, m.prevClientMessageRate, "msg/s")),
+			rateText(m.clientByteRate/1024, m.prevClientByteRate/1024, "video KiB/s"),
+			rateText(m.clientMessageRate, m.prevClientMessageRate, "samples/s")),
 			metricStyle(m.clientByteRate > 0 || m.clientMessageRate > 0, blue)),
 	)
 }
@@ -1351,15 +1341,7 @@ func (m *model) drawRateChart() {
 }
 
 func (m model) selectedClient() (client, bool) {
-	selected := m.clientTable.SelectedRow()
-	if len(selected) == 0 {
-		return client{}, false
-	}
-	for _, client := range m.data.Clients.Clients {
-		if client.ID == selected[0] {
-			return client, true
-		}
-	}
+	// No client list from the server, so there is never a selected client.
 	return client{}, false
 }
 

@@ -501,15 +501,6 @@ func (s *StreamStore) adjustDisk(delta int64) {
 	s.diskBytes += delta
 }
 
-// archivedSince reports whether chunk c has been compressed since a read of it
-// began. Its .seg file may be gone, so the read is tried again and then reports
-// the message as archived.
-func (s *StreamStore) archivedSince(c *chunk) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !c.plain()
-}
-
 // commitCompressed records the compressed copy of chunk c in its run's manifest.
 // zAdded says the .segz file is new on disk, so its size is counted now. If the
 // manifest cannot be written, the chunk is left as it was.

@@ -83,8 +83,8 @@ func TestMemLimitDefaultEnvAndFlag(t *testing.T) {
 			t.Fatalf("%v accepted, want a validation error", args)
 		}
 	}
-	cfg = &Config{Host: "0.0.0.0", IngressPort: 6100, ClientPort: 6500, ObserverPort: 5400,
-		VideoIngressPort: 6600, VideoClientPort: 6700, VideoUdpPort: 6800, DataDir: "./data",
+	cfg = &Config{Host: "0.0.0.0", IngressPort: 6100, ClientPort: 6900, CFPort: 6901, ObserverPort: 5400,
+		VideoIngressPort: 6600, DataDir: "./data",
 		StoreMaxGB: 1, InfluxQueries: 1, LiveSeconds: 1, Ingest: poolSizing{Rate: 1, Latency: 1, Stall: 1}}
 	cfg.MemLimit = -1
 	if err := cfg.Validate(); err == nil {

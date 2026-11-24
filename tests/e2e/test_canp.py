@@ -73,9 +73,10 @@ class CarSideC(unittest.TestCase):
 
         data = self.tmp / "data"
         observer = free_port()
-        args = [exe("server", "photon-server"), "-data-dir", data, "-password", PASSWORD, "-ui", "off", "-live-writer", "off", "-ingress", 6100, "-observer", observer]
-        for flag in ("client", "video-ingress", "video-client", "video-udp"):
-            args += ["-" + flag, free_port(udp=flag in ("video-ingress", "video-udp"))]
+        # -archive=false keeps the sealed chunks as .seg files for the read below.
+        args = [exe("server", "photon-server"), "-data-dir", data, "-password", PASSWORD, "-archive=false",
+                "-ingress", 6100, "-observer", observer, "-client-port", free_port(), "-cf-port", free_port(),
+                "-video-ingress", free_port(udp=True)]
         server = Proc("canp-server", args, cwd=self.tmp)
 
         def ingested() -> int:
@@ -105,8 +106,9 @@ class CarSideC(unittest.TestCase):
         finally:
             self.assertEqual(server.stop(), 0, server.tail())
 
+        # The store writes one folder per run (segments/<run id>/NNNNNN.seg), each chunk in the same record format.
         stream = b"".join(
-            payload for segment in sorted((data / "segments").glob("*.log")) for payload in vsd1_payloads(segment.read_bytes())
+            payload for segment in sorted((data / "segments").glob("*/*.seg")) for payload in vsd1_payloads(segment.read_bytes())
         )
         batches = canp_batches(stream)
         self.assertGreater(len(batches), 10)

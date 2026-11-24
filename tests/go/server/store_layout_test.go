@@ -7,14 +7,15 @@ import (
 	"time"
 )
 
-// setStoreSizes sets the chunk and checkpoint sizes, and the hot tail, for one
-// test, and puts the defaults back afterwards.
-func setStoreSizes(t *testing.T, seg, every, hot int64) {
+// setStoreSizes sets the chunk size and the hot tail for one test, and puts the
+// defaults back afterwards. The checkpoint argument is kept for the callers; the
+// store has no checkpoints any more.
+func setStoreSizes(t *testing.T, seg, _ , hot int64) {
 	t.Helper()
-	oldSeg, oldEvery, oldHot := segmentSize, checkpointEvery, hotTailBytes
-	segmentSize, checkpointEvery, hotTailBytes = seg, every, hot
+	oldSeg, oldHot := segmentSize, hotTailBytes
+	segmentSize, hotTailBytes = seg, hot
 	t.Cleanup(func() {
-		segmentSize, checkpointEvery, hotTailBytes = oldSeg, oldEvery, oldHot
+		segmentSize, hotTailBytes = oldSeg, oldHot
 	})
 }
 

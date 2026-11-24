@@ -65,8 +65,6 @@ def server(words, with_ui: bool) -> None:
     args = ["-data-dir", data, "-password", pw]
     if ingress:
         args += ["-ingress", ingress]
-    if not with_ui:
-        args += ["-ui", "off"]
     args += words
     if not state.dry_run:
         data.mkdir(parents=True, exist_ok=True)

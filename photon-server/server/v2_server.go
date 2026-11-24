@@ -545,8 +545,8 @@ func writeWS(conn *wsConn, typ wsMessageType, msg []byte) error {
 	return conn.Write(ctx, typ, msg)
 }
 
-// startV2 opens the protocol v2 listeners: the LAN one on cfg.Host:cfg.V2Port,
-// and the Cloudflare one on 127.0.0.1:cfg.V2CFPort when Access is configured. A
+// startV2 opens the protocol v2 listeners: the LAN one on cfg.Host:cfg.ClientPort,
+// and the Cloudflare one on 127.0.0.1:cfg.CFPort when Access is configured. A
 // listener that cannot start is logged and left off. Cancelling ctx ends every
 // connection. The returned stop shuts the listeners and closes the clients.
 func startV2(ctx context.Context, cfg *Config, h *v2Hub) (stop func()) {
@@ -572,18 +572,18 @@ func startV2(ctx context.Context, cfg *Config, h *v2Hub) (stop func()) {
 		log.Printf("[photon-server] v2 %s listening on %s (WebSocket /v2)", name, addr)
 	}
 
-	if cfg.V2Port != 0 {
-		serve("LAN", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.V2Port)), false)
+	if cfg.ClientPort != 0 {
+		serve("LAN", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.ClientPort)), false)
 	} else {
-		log.Printf("[photon-server] v2 LAN listener off (-v2-port is 0)")
+		log.Printf("[photon-server] v2 LAN listener off (-client-port is 0)")
 	}
 	switch {
-	case cfg.V2CFPort == 0:
-		log.Printf("[photon-server] v2 Cloudflare listener off (-v2-cf-port is 0)")
+	case cfg.CFPort == 0:
+		log.Printf("[photon-server] v2 Cloudflare listener off (-cf-port is 0)")
 	case h.verifier == nil:
 		log.Printf("[photon-server] v2 Cloudflare listener off (set -cf-team and -cf-aud)")
 	default:
-		serve("Cloudflare", net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.V2CFPort)), true)
+		serve("Cloudflare", net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.CFPort)), true)
 	}
 
 	return func() {

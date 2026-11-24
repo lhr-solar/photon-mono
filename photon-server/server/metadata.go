@@ -64,7 +64,6 @@ type ServerMetadata struct {
 	Goroutines  int             `json:"goroutines"`
 	MemoryBytes uint64          `json:"memory_bytes"`
 	Ingress     IngressMetadata `json:"ingress"`
-	Clients     ClientsMetadata `json:"clients"`
 	Queue       QueueMetadata   `json:"queue"`
 	Storage     StorageMetadata `json:"storage"`
 	Video       VideoMetadata   `json:"video"`
@@ -207,37 +206,11 @@ type StorageMetadata struct {
 	Chunks            []StoredChunkMetadata `json:"chunks"`
 }
 
-type ClientMetadata struct {
-	ID            string    `json:"id"`
-	Remote        string    `json:"remote"`
-	ConnectedMS   int64     `json:"connected_ms"`
-	NextID        MessageID `json:"next_id"`
-	Lag           uint64    `json:"lag"`
-	Bytes         uint64    `json:"bytes"`
-	Messages      uint64    `json:"messages"`
-	LastSendMS    int64     `json:"last_send_ms"`
-	WriteFailures uint64    `json:"write_failures"`
-}
-
 type VideoMetadata struct {
 	Listening     bool   `json:"listening"`
 	BytesStored   uint64 `json:"bytes_stored"`
 	SegmentCount  int    `json:"segment_count"`
-	LiveClients   int    `json:"live_clients"`
 	LastReceiveMS int64  `json:"last_receive_ms"`
-}
-
-type ClientsMetadata struct {
-	Listening      bool             `json:"listening"`
-	Active         int              `json:"active"`
-	Total          uint64           `json:"total"`
-	Bytes          uint64           `json:"bytes"`
-	Messages       uint64           `json:"messages"`
-	MaxLag         uint64           `json:"max_lag"`
-	LastSendMS     int64            `json:"last_send_ms"`
-	WriteFailures  uint64           `json:"write_failures"`
-	AcceptFailures uint64           `json:"accept_failures"`
-	Clients        []ClientMetadata `json:"clients"`
 }
 
 func listenForObservers(
@@ -245,7 +218,6 @@ func listenForObservers(
 	listener net.Listener,
 	startedAt time.Time,
 	store *StreamStore,
-	clients *ClientTracker,
 	pool *batchPool,
 	video *VideoStore,
 	settings *canSettings,
@@ -270,7 +242,7 @@ func listenForObservers(
 				return
 			}
 			defer gate.Release(c)
-			writeServerMetadata(ctx, c, startedAt, store, clients, pool, video, settings)
+			writeServerMetadata(ctx, c, startedAt, store, pool, video, settings)
 		}(conn)
 	}
 }
@@ -283,7 +255,6 @@ func writeServerMetadata(
 	conn net.Conn,
 	startedAt time.Time,
 	store *StreamStore,
-	clients *ClientTracker,
 	pool *batchPool,
 	video *VideoStore,
 	settings *canSettings,
@@ -346,7 +317,6 @@ func writeServerMetadata(
 				SkippedBytes:   ingressStats.skippedBytes.Load(),
 				CutBatches:     ingressStats.cutBatches.Load(),
 			},
-			Clients: clients.Snapshot(storage.Stats.LatestID),
 			Queue: QueueMetadata{
 				Depth:     len(pool.ready),
 				Capacity:  cap(pool.ready),
@@ -462,7 +432,6 @@ func configMetadata(can CANConfig) ConfigMetadata {
 func videoMetadata(store *VideoStore) VideoMetadata {
 	meta := VideoMetadata{
 		Listening:     videoRuntime.ingressListening.Load(),
-		LiveClients:   int(videoRuntime.liveClients.Load()) + int(videoUdpRuntime.subs.Load()),
 		LastReceiveMS: videoRuntime.lastReceiveMS.Load(),
 	}
 	if store != nil {

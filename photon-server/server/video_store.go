@@ -737,15 +737,6 @@ func (s *VideoStore) ReadOrWait(seq uint64) (VideoFrame, uint64, error) {
 	}
 }
 
-func (s *VideoStore) LatestSeqUnlockedFallback() uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.nextSeq == 1 {
-		return 0
-	}
-	return s.nextSeq - 1
-}
-
 // segmentForSeqLocked returns the segment that holds seq, and the seq's index
 // in that segment's .idx.
 func (s *VideoStore) segmentForSeqLocked(seq uint64) (*videoSegment, uint32, bool) {

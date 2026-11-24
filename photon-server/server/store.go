@@ -20,8 +20,6 @@ const (
 	frameHeaderBytes  = 24
 	frameMagic        = uint32(0x56534431)
 	storeInspectBytes = 20 + 64*29
-	// forwardReadBytes is the read buffer for reading forward from a checkpoint.
-	forwardReadBytes = 32 << 10
 )
 
 // These sizes are variables so that tests can use small ones.
@@ -29,8 +27,6 @@ var (
 	// segmentSize is the most a chunk holds before it is sealed. A record that
 	// is bigger still gets a chunk of its own.
 	segmentSize int64 = 32 << 20
-	// checkpointEvery is the distance between the checkpoints of a chunk.
-	checkpointEvery int64 = 1 << 20
 	// hotTailBytes is how much of the newest payloads stays in memory.
 	hotTailBytes int64 = 8 << 20
 )
@@ -65,9 +61,7 @@ type StoreSnapshot struct {
 }
 
 // StreamStore keeps every message the server receives, in run folders under
-// segments/ (see store_run.go). Message IDs run on across runs. The store keeps
-// no per-message index: a read finds its chunk by ID range, then a checkpoint
-// in the chunk, then reads forward.
+// segments/ (see store_run.go). Message IDs run on across runs.
 type StreamStore struct {
 	mu   sync.Mutex
 	cond *sync.Cond
@@ -88,12 +82,6 @@ type StreamStore struct {
 	hot      [][]byte
 	hotFirst MessageID
 	hotBytes int64
-
-	// The chunk, next ID and offset after the last record read from disk. A
-	// reader going forward starts there instead of at a checkpoint.
-	readChunk *chunk
-	readID    MessageID
-	readOff   int64
 
 	maxBytes  int64 // storage pressure from this many bytes on disk; 0 means never
 	diskBytes int64 // bytes of every file under segments/
@@ -201,106 +189,6 @@ func (s *StreamStore) Append(payload []byte) (MessageID, error) {
 	s.addHotLocked(id, payload)
 	s.cond.Broadcast()
 	return id, nil
-}
-
-func (s *StreamStore) ReadOrWait(id MessageID) (Message, error) {
-	for {
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return Message{}, errors.New("stream store is closed")
-		}
-		s.mu.Unlock()
-
-		msg, ok, err := s.Read(id)
-		if err != nil || ok {
-			return msg, err
-		}
-
-		s.mu.Lock()
-		for id >= s.nextID && !s.closed {
-			s.cond.Wait()
-		}
-		if s.closed {
-			s.mu.Unlock()
-			return Message{}, errors.New("stream store is closed")
-		}
-		s.mu.Unlock()
-	}
-}
-
-// Read returns message id. The bool is false, with no error, when the message
-// is not stored yet.
-func (s *StreamStore) Read(id MessageID) (Message, bool, error) {
-	for {
-		s.mu.Lock()
-		if payload, ok := s.hotLocked(id); ok {
-			s.mu.Unlock()
-			return Message{ID: id, Payload: payload}, true, nil
-		}
-		if id == 0 || id >= s.nextID {
-			s.mu.Unlock()
-			return Message{}, false, nil
-		}
-		c := s.chunkForLocked(id)
-		if c == nil {
-			s.mu.Unlock()
-			return Message{}, false, fmt.Errorf("message %d is no longer available", id)
-		}
-		if c.missing {
-			s.mu.Unlock()
-			return Message{}, false, fmt.Errorf("message %d is in %s, which is not on disk", id, c.file)
-		}
-		if !c.plain() {
-			s.mu.Unlock()
-			return Message{}, false, fmt.Errorf("message %d is archived", id)
-		}
-		fromCursor := s.readChunk == c && s.readID == id
-		if !fromCursor && !c.cpReady {
-			// A sealed chunk from an earlier start: its checkpoints are read once,
-			// outside the lock, then the read starts again.
-			s.mu.Unlock()
-			cps, err := buildCheckpoints(c)
-			if err != nil {
-				if s.archivedSince(c) {
-					continue
-				}
-				return Message{}, false, err
-			}
-			s.mu.Lock()
-			if !c.cpReady {
-				c.checkpoints = cps
-				c.cpReady = true
-			}
-			s.mu.Unlock()
-			continue
-		}
-		from, off := id, s.readOff
-		if !fromCursor {
-			cp := c.checkpointFor(id)
-			from, off = cp.id, cp.offset
-		}
-		limit := c.bytes
-		s.mu.Unlock()
-
-		msg, next, err := readChunkRecord(c.path, from, off, id, limit)
-		if err != nil {
-			if s.archivedSince(c) {
-				continue
-			}
-			return Message{}, false, err
-		}
-		s.mu.Lock()
-		s.readChunk, s.readID, s.readOff = c, id+1, next
-		s.mu.Unlock()
-		return msg, true, nil
-	}
-}
-
-func (s *StreamStore) StartIDForNewClient() MessageID {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.nextID
 }
 
 func (s *StreamStore) LatestID() MessageID {
@@ -446,31 +334,6 @@ func encodeFrameAt(id MessageID, writeUnix uint32, payload []byte) []byte {
 	binary.BigEndian.PutUint32(frame[20:24], crc32.ChecksumIEEE(payload))
 	copy(frame[frameHeaderBytes:], payload)
 	return frame
-}
-
-func decodeFrame(frame []byte) (Message, error) {
-	if len(frame) < frameHeaderBytes {
-		return Message{}, errors.New("unexpected end of frame")
-	}
-	if binary.BigEndian.Uint32(frame[0:4]) != frameMagic {
-		return Message{}, errors.New("invalid frame magic")
-	}
-
-	payloadLen := int(binary.BigEndian.Uint32(frame[4:8]))
-	if len(frame) != frameHeaderBytes+payloadLen {
-		return Message{}, errors.New("unexpected end of frame")
-	}
-
-	payload := frame[frameHeaderBytes:]
-	expectedCRC := binary.BigEndian.Uint32(frame[20:24])
-	if crc32.ChecksumIEEE(payload) != expectedCRC {
-		return Message{}, errors.New("invalid frame crc")
-	}
-
-	return Message{
-		ID:      MessageID(binary.BigEndian.Uint64(frame[8:16])),
-		Payload: payload,
-	}, nil
 }
 
 // dirBytes is the size of every file under dir. Each size comes from os.Stat:

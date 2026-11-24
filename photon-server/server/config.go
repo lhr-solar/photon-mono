@@ -18,13 +18,10 @@ import (
 const (
 	DefaultHost             = "0.0.0.0"
 	DefaultIngressPort      = 6100
-	DefaultClientPort       = 6500
 	DefaultObserverPort     = 5400
 	DefaultVideoIngressPort = 6200
-	DefaultVideoClientPort  = 6700
-	DefaultVideoUdpPort     = 6800
-	DefaultV2Port           = 6900
-	DefaultV2CFPort         = 6901
+	DefaultClientPort       = 6900 // protocol v2 WebSocket for clients (the /v2 path)
+	DefaultCFPort           = 6901 // the same handler behind Cloudflare Access
 	DefaultDataDir          = "./data"
 	DefaultInfluxURL        = "http://127.0.0.1:8181"
 	DefaultInfluxDB         = "photon_dev"
@@ -76,22 +73,15 @@ const DefaultRclone = "rclone"
 type Config struct {
 	Host             string
 	IngressPort      int
-	ClientPort       int
 	ObserverPort     int
 	VideoIngressPort int
-	VideoClientPort  int
-	VideoUdpPort     int
-	V2Port           int    // protocol v2 WebSocket port on the LAN; 0 = off
-	V2CFPort         int    // protocol v2 WebSocket port behind Cloudflare Access, 127.0.0.1 only; 0 = off
+	ClientPort       int    // protocol v2 WebSocket port on the LAN (clients connect to /v2); 0 = off
+	CFPort           int    // protocol v2 WebSocket port behind Cloudflare Access, 127.0.0.1 only; 0 = off
 	CFTeam           string // Cloudflare Access team name
 	CFAud            string // Cloudflare Access application AUD tag
 	WebDir           string // static web bundle served at /; empty = none
 	DataDir          string
 	StoreMaxGB       int // GiB on disk under segments/ before appends wait, at least 1
-	TsdbDir          string
-	DbcPath          string
-	LiveWriter       string
-	Ui               string
 	Password         string
 	InfluxURL        string // InfluxDB 3 base URL for decoded rows, or "off"
 	InfluxDB         string
@@ -137,11 +127,6 @@ func (c *Config) IngressAddr() string {
 	return net.JoinHostPort(c.Host, strconv.Itoa(c.IngressPort))
 }
 
-// ClientAddr returns the TCP listen address for the client fan-out service.
-func (c *Config) ClientAddr() string {
-	return net.JoinHostPort(c.Host, strconv.Itoa(c.ClientPort))
-}
-
 // ObserverAddr returns the TCP listen address for the observer status service.
 func (c *Config) ObserverAddr() string {
 	return net.JoinHostPort(c.Host, strconv.Itoa(c.ObserverPort))
@@ -150,16 +135,6 @@ func (c *Config) ObserverAddr() string {
 // VideoIngressAddr returns the UDP+TCP listen address for RTP/H.264 ingress.
 func (c *Config) VideoIngressAddr() string {
 	return net.JoinHostPort(c.Host, strconv.Itoa(c.VideoIngressPort))
-}
-
-// VideoClientAddr returns the TCP listen address for video live/replay clients.
-func (c *Config) VideoClientAddr() string {
-	return net.JoinHostPort(c.Host, strconv.Itoa(c.VideoClientPort))
-}
-
-// VideoUdpAddr returns the UDP listen address for live video fan-out.
-func (c *Config) VideoUdpAddr() string {
-	return net.JoinHostPort(c.Host, strconv.Itoa(c.VideoUdpPort))
 }
 
 // VideoRTCPAddr returns the UDP listen address for RTCP sender reports.
@@ -181,25 +156,6 @@ func (c *Config) VideoSegmentsDir() string {
 	return filepath.Join(c.DataDir, "video", "segments")
 }
 
-// TsdbRoot is the telemetry store. Empty TsdbDir means <data-dir>/tsdb.
-func (c *Config) TsdbRoot() string {
-	if strings.TrimSpace(c.TsdbDir) != "" {
-		return c.TsdbDir
-	}
-	return filepath.Join(c.DataDir, "tsdb")
-}
-
-// VideoVptPath is the video pointer table photon-server already writes.
-func (c *Config) VideoVptPath() string {
-	return filepath.Join(c.DataDir, "video", "video.vpt")
-}
-
-// LiveFanoutAddr is where the TSDB writer connects. Always loopback: the writer
-// runs on this PC next to photon-server, even when the listen host is 0.0.0.0.
-func (c *Config) LiveFanoutAddr() string {
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(c.ClientPort))
-}
-
 // Validate checks that the configuration values are valid.
 func (c *Config) Validate() error {
 	ports := []struct {
@@ -207,28 +163,20 @@ func (c *Config) Validate() error {
 		port int
 	}{
 		{"ingress", c.IngressPort},
-		{"client", c.ClientPort},
 		{"observer", c.ObserverPort},
 		{"video-ingress", c.VideoIngressPort},
-		{"video-client", c.VideoClientPort},
 	}
-	if c.VideoUdpPort != 0 {
+	if c.ClientPort != 0 {
 		ports = append(ports, struct {
 			name string
 			port int
-		}{"video-udp", c.VideoUdpPort})
+		}{"client", c.ClientPort})
 	}
-	if c.V2Port != 0 {
+	if c.CFPort != 0 {
 		ports = append(ports, struct {
 			name string
 			port int
-		}{"v2", c.V2Port})
-	}
-	if c.V2CFPort != 0 {
-		ports = append(ports, struct {
-			name string
-			port int
-		}{"v2-cf", c.V2CFPort})
+		}{"cf", c.CFPort})
 	}
 	for _, p := range ports {
 		if p.port < 1 || p.port > 65535 {
@@ -281,13 +229,10 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 	cfg := &Config{
 		Host:             DefaultHost,
 		IngressPort:      DefaultIngressPort,
-		ClientPort:       DefaultClientPort,
 		ObserverPort:     DefaultObserverPort,
 		VideoIngressPort: DefaultVideoIngressPort,
-		VideoClientPort:  DefaultVideoClientPort,
-		VideoUdpPort:     DefaultVideoUdpPort,
-		V2Port:           DefaultV2Port,
-		V2CFPort:         DefaultV2CFPort,
+		ClientPort:       DefaultClientPort,
+		CFPort:           DefaultCFPort,
 		DataDir:          DefaultDataDir,
 		StoreMaxGB:       DefaultStoreMaxGB,
 		InfluxURL:        DefaultInfluxURL,
@@ -311,11 +256,6 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 			cfg.IngressPort = p
 		}
 	}
-	if portStr := getenvFirst(getenv, "PHOTON_CLIENT_PORT"); portStr != "" {
-		if p, err := strconv.Atoi(portStr); err == nil {
-			cfg.ClientPort = p
-		}
-	}
 	if portStr := getenvFirst(getenv, "PHOTON_OBSERVER_PORT"); portStr != "" {
 		if p, err := strconv.Atoi(portStr); err == nil {
 			cfg.ObserverPort = p
@@ -336,24 +276,15 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 			cfg.VideoIngressPort = p
 		}
 	}
-	if portStr := getenvFirst(getenv, "PHOTON_VIDEO_CLIENT_PORT"); portStr != "" {
+	// PHOTON_V2_PORT and PHOTON_V2_CF_PORT are the names before the v2 prefix was dropped.
+	if portStr := getenvFirst(getenv, "PHOTON_CLIENT_PORT", "PHOTON_V2_PORT"); portStr != "" {
 		if p, err := strconv.Atoi(portStr); err == nil {
-			cfg.VideoClientPort = p
+			cfg.ClientPort = p
 		}
 	}
-	if portStr := getenvFirst(getenv, "PHOTON_VIDEO_UDP_PORT"); portStr != "" {
+	if portStr := getenvFirst(getenv, "PHOTON_CF_PORT", "PHOTON_V2_CF_PORT"); portStr != "" {
 		if p, err := strconv.Atoi(portStr); err == nil {
-			cfg.VideoUdpPort = p
-		}
-	}
-	if portStr := getenvFirst(getenv, "PHOTON_V2_PORT"); portStr != "" {
-		if p, err := strconv.Atoi(portStr); err == nil {
-			cfg.V2Port = p
-		}
-	}
-	if portStr := getenvFirst(getenv, "PHOTON_V2_CF_PORT"); portStr != "" {
-		if p, err := strconv.Atoi(portStr); err == nil {
-			cfg.V2CFPort = p
+			cfg.CFPort = p
 		}
 	}
 	if v := getenvFirst(getenv, "PHOTON_CF_TEAM"); v != "" {
@@ -365,20 +296,8 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 	if v := getenvFirst(getenv, "PHOTON_WEB_DIR"); v != "" {
 		cfg.WebDir = v
 	}
-	if dir := getenvFirst(getenv, "PHOTON_TSDB_DIR", "PHOTON_TSDB"); dir != "" {
-		cfg.TsdbDir = dir
-	}
-	if path := getenvFirst(getenv, "PHOTON_DBC", "PHOTON_DBC_PATH"); path != "" {
-		cfg.DbcPath = path
-	}
 	if dir := getenvFirst(getenv, "PHOTON_DBC_DIR"); dir != "" {
 		cfg.CAN.DBCDir = dir
-	}
-	if path := getenvFirst(getenv, "PHOTON_LIVE_WRITER"); path != "" {
-		cfg.LiveWriter = path
-	}
-	if path := getenvFirst(getenv, "PHOTON_UI"); path != "" {
-		cfg.Ui = path
 	}
 	if secret := getenvFirst(getenv, "PHOTON_PASSWORD"); secret != "" {
 		cfg.Password = secret
@@ -451,20 +370,13 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 
 	var hostFlag string
 	var ingressPortFlag int
-	var clientPortFlag int
 	var observerPortFlag int
 	var videoIngressPortFlag int
-	var videoClientPortFlag int
-	var videoUdpPortFlag int
-	var v2PortFlag, v2CFPortFlag int
+	var clientPortFlag, cfPortFlag int
 	var cfTeamFlag, cfAudFlag, webDirFlag string
 	var dataDirFlag string
 	var storeMaxGBFlag int
-	var tsdbDirFlag string
-	var dbcPathFlag string
 	var dbcDirFlag string
-	var liveWriterFlag string
-	var uiFlag string
 	var passwordFlag string
 	var influxURLFlag string
 	var influxDBFlag string
@@ -482,29 +394,21 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 	fs.StringVar(&hostFlag, "bind", cfg.Host, "Alias for -host")
 	fs.IntVar(&ingressPortFlag, "ingress-port", cfg.IngressPort, "TCP port for CANP ingress stream")
 	fs.IntVar(&ingressPortFlag, "ingress", cfg.IngressPort, "Alias for -ingress-port")
-	fs.IntVar(&clientPortFlag, "client-port", cfg.ClientPort, "TCP port for client fan-out stream")
-	fs.IntVar(&clientPortFlag, "client", cfg.ClientPort, "Alias for -client-port")
 	fs.IntVar(&observerPortFlag, "observer-port", cfg.ObserverPort, "TCP port for observer JSON telemetry")
 	fs.IntVar(&observerPortFlag, "observer", cfg.ObserverPort, "Alias for -observer-port")
 	fs.IntVar(&videoIngressPortFlag, "video-ingress-port", cfg.VideoIngressPort, "UDP+TCP port for RTP/H.264 video ingress")
 	fs.IntVar(&videoIngressPortFlag, "video-ingress", cfg.VideoIngressPort, "Alias for -video-ingress-port")
-	fs.IntVar(&videoClientPortFlag, "video-client-port", cfg.VideoClientPort, "TCP port for video live/replay clients")
-	fs.IntVar(&videoClientPortFlag, "video-client", cfg.VideoClientPort, "Alias for -video-client-port")
-	fs.IntVar(&videoUdpPortFlag, "video-udp-port", cfg.VideoUdpPort, "UDP port for live video fan-out")
-	fs.IntVar(&videoUdpPortFlag, "video-udp", cfg.VideoUdpPort, "Alias for -video-udp-port")
-	fs.IntVar(&v2PortFlag, "v2-port", cfg.V2Port, "WebSocket port for protocol v2 on the LAN; 0 = off")
-	fs.IntVar(&v2CFPortFlag, "v2-cf-port", cfg.V2CFPort, "WebSocket port for protocol v2 behind Cloudflare Access (127.0.0.1); 0 = off")
+	fs.IntVar(&clientPortFlag, "client-port", cfg.ClientPort, "WebSocket port for clients on the LAN (/v2); 0 = off (env PHOTON_CLIENT_PORT)")
+	fs.IntVar(&clientPortFlag, "v2-port", cfg.ClientPort, "Deprecated alias for -client-port")
+	fs.IntVar(&cfPortFlag, "cf-port", cfg.CFPort, "WebSocket port behind Cloudflare Access, 127.0.0.1; 0 = off (env PHOTON_CF_PORT)")
+	fs.IntVar(&cfPortFlag, "v2-cf-port", cfg.CFPort, "Deprecated alias for -cf-port")
 	fs.StringVar(&cfTeamFlag, "cf-team", cfg.CFTeam, "Cloudflare Access team name (issuer https://<team>.cloudflareaccess.com)")
 	fs.StringVar(&cfAudFlag, "cf-aud", cfg.CFAud, "Cloudflare Access application AUD tag")
 	fs.StringVar(&webDirFlag, "web-dir", cfg.WebDir, "static web bundle served at / (empty = none)")
 	fs.StringVar(&dataDirFlag, "data-dir", cfg.DataDir, "Directory path for persistent storage segments")
 	fs.StringVar(&dataDirFlag, "storage-path", cfg.DataDir, "Alias for -data-dir")
 	fs.IntVar(&storeMaxGBFlag, "store-max-gb", cfg.StoreMaxGB, "GiB on disk under segments/ before appends wait, at least 1 (env PHOTON_STORE_MAX_GB)")
-	fs.StringVar(&tsdbDirFlag, "tsdb-dir", cfg.TsdbDir, "TSDB root (default: <data-dir>/tsdb)")
-	fs.StringVar(&dbcPathFlag, "dbc", cfg.DbcPath, "DBC file for the live TSDB writer")
 	fs.StringVar(&dbcDirFlag, "dbc-dir", cfg.CAN.DBCDir, "folder of *.dbc files the CAN decoder uses, one per bus: dbc/highnoon2026 (HighNoon 2026), dbc/spec/dbc or dbc/spec-cdr/dbc (HighNoon 2027)")
-	fs.StringVar(&liveWriterFlag, "live-writer", cfg.LiveWriter, "photon-index binary that writes the TSDB, or 'off'")
-	fs.StringVar(&uiFlag, "ui", cfg.Ui, "local UI backend (photon-backend), or off")
 	fs.StringVar(&passwordFlag, "password", cfg.Password, "shared client password (env: PHOTON_PASSWORD)")
 	fs.StringVar(&influxURLFlag, "influx-url", cfg.InfluxURL, "InfluxDB 3 URL for decoded rows, or 'off'")
 	fs.StringVar(&influxDBFlag, "influx-db", cfg.InfluxDB, "InfluxDB database for decoded rows")
@@ -526,24 +430,18 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 		fmt.Fprintf(output, "Flags:\n")
 		fmt.Fprintf(output, "  -host, -bind string          Bind host/IP address (default %q, env: PHOTON_HOST)\n", DefaultHost)
 		fmt.Fprintf(output, "  -ingress-port, -ingress int  TCP ingress port (default %d, env: PHOTON_INGRESS_PORT)\n", DefaultIngressPort)
-		fmt.Fprintf(output, "  -client-port, -client int    TCP client fan-out port (default %d, env: PHOTON_CLIENT_PORT)\n", DefaultClientPort)
 		fmt.Fprintf(output, "  -observer-port, -observer int TCP observer port (default %d, env: PHOTON_OBSERVER_PORT)\n", DefaultObserverPort)
 		fmt.Fprintf(output, "  -video-ingress-port, -video-ingress int UDP+TCP RTP/H.264 ingress port (default %d, env: PHOTON_VIDEO_INGRESS_PORT)\n", DefaultVideoIngressPort)
-		fmt.Fprintf(output, "  -video-client-port, -video-client int TCP video live/replay port (default %d, env: PHOTON_VIDEO_CLIENT_PORT)\n", DefaultVideoClientPort)
-		fmt.Fprintf(output, "  -video-udp-port, -video-udp int UDP live video fan-out port (default %d, env: PHOTON_VIDEO_UDP_PORT)\n", DefaultVideoUdpPort)
-		fmt.Fprintf(output, "  -v2-port int                 WebSocket port for protocol v2 on the LAN (default %d, env: PHOTON_V2_PORT; 0 = off)\n", DefaultV2Port)
-		fmt.Fprintf(output, "  -v2-cf-port int              WebSocket port behind Cloudflare Access, 127.0.0.1 (default %d, env: PHOTON_V2_CF_PORT; 0 = off)\n", DefaultV2CFPort)
+		fmt.Fprintf(output, "  -client-port int             WebSocket port for clients on the LAN, /v2 (default %d, env: PHOTON_CLIENT_PORT; 0 = off)\n", DefaultClientPort)
+		fmt.Fprintf(output, "  -cf-port int                 WebSocket port behind Cloudflare Access, 127.0.0.1 (default %d, env: PHOTON_CF_PORT; 0 = off)\n", DefaultCFPort)
+		fmt.Fprintf(output, "  -v2-port, -v2-cf-port int    deprecated aliases for -client-port and -cf-port (env PHOTON_V2_PORT, PHOTON_V2_CF_PORT)\n")
 		fmt.Fprintf(output, "  -cf-team string              Cloudflare Access team name (env: PHOTON_CF_TEAM)\n")
 		fmt.Fprintf(output, "  -cf-aud string               Cloudflare Access application AUD tag (env: PHOTON_CF_AUD)\n")
 		fmt.Fprintf(output, "  -web-dir string              static web bundle served at / (env: PHOTON_WEB_DIR; empty = none)\n")
 		fmt.Fprintf(output, "  -data-dir, -storage-path string Storage directory (default %q, env: PHOTON_DATA_DIR)\n", DefaultDataDir)
 		fmt.Fprintf(output, "  -store-max-gb int            GiB on disk under segments/ before appends wait (default %d, env: PHOTON_STORE_MAX_GB)\n", DefaultStoreMaxGB)
-		fmt.Fprintf(output, "  -tsdb-dir string             TSDB root (default <data-dir>/tsdb, env: PHOTON_TSDB_DIR)\n")
-		fmt.Fprintf(output, "  -dbc string                  DBC for the live TSDB writer (env: PHOTON_DBC)\n")
 		fmt.Fprintf(output, "  -dbc-dir string              DBC folder for the CAN decoder (default %q, env: PHOTON_DBC_DIR;\n", DefaultCANConfig().DBCDir)
 		fmt.Fprintf(output, "                               HighNoon 2027: dbc/spec/dbc, or dbc/spec-cdr/dbc for the newer CAN/cdr spec)\n")
-		fmt.Fprintf(output, "  -live-writer string          photon-index path, or off (env: PHOTON_LIVE_WRITER)\n")
-		fmt.Fprintf(output, "  -ui string                   local photon-backend + page, or off (env: PHOTON_UI)\n")
 		fmt.Fprintf(output, "  -password string             client password (env: PHOTON_PASSWORD; random if unset)\n")
 		fmt.Fprintf(output, "  -influx-url string           InfluxDB 3 URL for decoded rows, or off (default %q, env: PHOTON_INFLUX_URL)\n", DefaultInfluxURL)
 		fmt.Fprintf(output, "  -influx-db string            InfluxDB database (default %q, env: PHOTON_INFLUX_DB)\n", DefaultInfluxDB)
@@ -557,7 +455,6 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 		fmt.Fprintf(output, "  -archive                     compress sealed chunks to .segz in the background (default %t, env: PHOTON_ARCHIVE)\n", true)
 		fmt.Fprintf(output, "  -archive-remote string       rclone destination for compressed chunks, empty = no upload (env: PHOTON_ARCHIVE_REMOTE)\n")
 		fmt.Fprintf(output, "  -rclone string               rclone program for uploads (default %q, env: PHOTON_RCLONE)\n", DefaultRclone)
-		fmt.Fprintf(output, "\nPHOTON_NO_BROWSER=1 starts the local UI without opening a browser.\n")
 	}
 
 	if err := fs.Parse(args); err != nil {
@@ -566,23 +463,16 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 
 	cfg.Host = hostFlag
 	cfg.IngressPort = ingressPortFlag
-	cfg.ClientPort = clientPortFlag
 	cfg.ObserverPort = observerPortFlag
 	cfg.VideoIngressPort = videoIngressPortFlag
-	cfg.VideoClientPort = videoClientPortFlag
-	cfg.VideoUdpPort = videoUdpPortFlag
-	cfg.V2Port = v2PortFlag
-	cfg.V2CFPort = v2CFPortFlag
+	cfg.ClientPort = clientPortFlag
+	cfg.CFPort = cfPortFlag
 	cfg.CFTeam = cfTeamFlag
 	cfg.CFAud = cfAudFlag
 	cfg.WebDir = webDirFlag
 	cfg.DataDir = dataDirFlag
 	cfg.StoreMaxGB = storeMaxGBFlag
-	cfg.TsdbDir = tsdbDirFlag
-	cfg.DbcPath = dbcPathFlag
 	cfg.CAN.DBCDir = dbcDirFlag
-	cfg.LiveWriter = liveWriterFlag
-	cfg.Ui = uiFlag
 	cfg.Password = passwordFlag
 	cfg.InfluxURL = influxURLFlag
 	cfg.InfluxDB = influxDBFlag
