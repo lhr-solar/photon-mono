@@ -143,6 +143,7 @@ inline double clampToPlotAxis(double t, double axisLo, double axisHi) {
 // Two-finger left/right (MouseWheelH, or shift+wheel) → time delta. Right = later.
 inline double plotWheelScrubDeltaMs(double spanMs) {
     const ImGuiIO& io = ImGui::GetIO();
+    if (!io.KeyCtrl) return 0.0;
     float h = io.MouseWheelH;
     if (io.KeyShift && std::fabs(h) < 0.01f) {
         h = io.MouseWheel;
@@ -158,7 +159,7 @@ inline double plotWheelScrubDeltaMs(double spanMs) {
 
 inline bool plotWheelIsZoom() {
     const ImGuiIO& io = ImGui::GetIO();
-    if (io.KeyShift || io.KeyAlt) {
+    if (!io.KeyCtrl || io.KeyShift || io.KeyAlt) {
         return false;
     }
     return std::fabs(io.MouseWheel) > 0.0f && std::fabs(io.MouseWheelH) < 0.01f;
@@ -167,7 +168,7 @@ inline bool plotWheelIsZoom() {
 // Alt+wheel zooms the value axis. Shift stays the time scrub.
 inline bool plotWheelIsValueZoom() {
     const ImGuiIO& io = ImGui::GetIO();
-    return io.KeyAlt && !io.KeyShift && std::fabs(io.MouseWheel) > 0.0f && std::fabs(io.MouseWheelH) < 0.01f;
+    return io.KeyCtrl && io.KeyAlt && !io.KeyShift && std::fabs(io.MouseWheel) > 0.0f && std::fabs(io.MouseWheelH) < 0.01f;
 }
 
 // Wheel / RANGE zoom anchors on the playhead, not the mouse.

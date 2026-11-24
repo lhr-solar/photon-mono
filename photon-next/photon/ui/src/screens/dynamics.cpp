@@ -1,6 +1,7 @@
+#include "photon_ui/chart_grid.hpp"
 #include "photon_ui/client.hpp"
-#include "photon_ui/gg_plot.hpp"
 #include "photon_ui/clock_format.hpp"
+#include "photon_ui/gg_plot.hpp"
 #include "photon_ui/screen.hpp"
 #include "photon_ui/signal_map.hpp"
 #include "photon_ui/theme.hpp"
@@ -25,7 +26,9 @@ namespace {
 constexpr double kWinMs = 15000.0;
 constexpr std::size_t kGgMaxPts = 2000;
 
-ImVec4 plotColor(std::size_t i) { return theme::plotSeries(i); }
+ImVec4 plotColor(std::size_t i) {
+    return theme::plotSeries(i);
+}
 
 std::size_t sampleIndex(const SignalRing& ring, std::size_t logicalOldest) {
     if (ring.count < ring.cap) {
@@ -75,8 +78,8 @@ void extractWindow(const SignalRing& ring, double t0, std::vector<double>& t, st
 }
 
 void pairWindows(const std::vector<double>& at, const std::vector<double>& av, const std::vector<double>& bt,
-                 const std::vector<double>& bv, double maxDtMs, std::vector<double>& xa, std::vector<double>& yb,
-                 std::vector<double>& times) {
+                 const std::vector<double>& bv, double maxDtMs, std::vector<double>& xa,
+                 std::vector<double>& yb, std::vector<double>& times) {
     xa.clear();
     yb.clear();
     times.clear();
@@ -172,8 +175,8 @@ void noteHigh(bool& have, double& slot, std::uint64_t& at, double v, double t) {
     }
 }
 
-void noteRange(bool& have, double& hi, double& lo, std::uint64_t& hiAt, std::uint64_t& loAt,
-               double v, double t) {
+void noteRange(bool& have, double& hi, double& lo, std::uint64_t& hiAt, std::uint64_t& loAt, double v,
+               double t) {
     if (!std::isfinite(v)) {
         return;
     }
@@ -183,8 +186,14 @@ void noteRange(bool& have, double& hi, double& lo, std::uint64_t& hiAt, std::uin
         hiAt = loAt = static_cast<std::uint64_t>(t);
         return;
     }
-    if (v > hi) { hi = v; hiAt = static_cast<std::uint64_t>(t); }
-    if (v < lo) { lo = v; loAt = static_cast<std::uint64_t>(t); }
+    if (v > hi) {
+        hi = v;
+        hiAt = static_cast<std::uint64_t>(t);
+    }
+    if (v < lo) {
+        lo = v;
+        loAt = static_cast<std::uint64_t>(t);
+    }
 }
 
 double ringLatest(const SignalRing* ring) {
@@ -201,7 +210,8 @@ void rpmToMph(const std::vector<double>& rpm, std::vector<double>& mph) {
     }
 }
 
-void plotLine(const char* name, const std::vector<double>& t, const std::vector<double>& v, std::size_t color) {
+void plotLine(const char* name, const std::vector<double>& t, const std::vector<double>& v,
+              std::size_t color) {
     if (t.empty()) {
         return;
     }
@@ -235,26 +245,28 @@ double windowMax(const SignalRing* a, const SignalRing* b, double fallback) {
 
 }  // namespace
 
-void DynamicsScreen::draw(UiContext& ui) {
-    ui.arena.signalMap().subscribe(ui.client, MapScreen::Dynamics);
-
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
+void DynamicsScreen::drawRaceValues(UiContext& ui) {
     const float gap = theme::kGridGap;
-    const float tileH = theme::kVitalTileHeight;
-    const float tileW = (avail.x - gap * 2.0f) / 3.0f;
+    const float tileW = (ImGui::GetContentRegionAvail().x - gap) / 2.0f;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
-
-    imuIndex_ = clampGgImuIndex(imuIndex_);
-    const GgImu& imu = kGgImus[imuIndex_];
+    const GgImu& imu = kGgImus[clampGgImuIndex(imuIndex_)];
     const char* tileRoles[] = {"vehicle_speed_mph", "steering_angle", imu.axRole,
                                imu.ayRole,          "yaw_rate",       "throttle"};
     for (int i = 0; i < 6; ++i) {
-        if (i % 3 != 0) {
+        if (i % 2 != 0) {
             ImGui::SameLine(0.0f, gap);
         }
         const Vital v = ui.arena.signalMap().vital(tileRoles[i], ui.arena);
-        drawVitalTile(tileRoles[i], v, ImVec2(tileW, tileH));
+        drawVitalTile(tileRoles[i], v, ImVec2(tileW, theme::kVitalTileHeight));
     }
+    ImGui::PopStyleVar();
+}
+
+void DynamicsScreen::draw(UiContext& ui) {
+    ui.arena.signalMap().subscribe(ui.client, MapScreen::Dynamics);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(theme::kGridGap, theme::kGridGap));
+    imuIndex_ = clampGgImuIndex(imuIndex_);
+    const GgImu& imu = kGgImus[imuIndex_];
 
     const ctrl::CatalogSignal* antenna = findAntennaSignal(ui.arena);
     if (antenna != nullptr && antenna->id != 0) {
@@ -268,11 +280,6 @@ void DynamicsScreen::draw(UiContext& ui) {
         ImGui::TextColored(theme::mutedFg(), "%s", antennaCanNote());
     }
     theme::popSmallFont();
-
-    const float remainH = std::max(180.0f, avail.y - tileH * 2.0f - gap * 4.0f - 48.0f);
-    const float ggSide = std::min(remainH, avail.x * 0.42f);
-    const float rightW = std::max(180.0f, avail.x - ggSide - gap);
-    const float plotH = (remainH - gap) / 2.0f;
 
     const SignalMap& map = ui.arena.signalMap();
     const SignalRing* ax = mappedRing(map, ui.arena, imu.axRole);
@@ -424,7 +431,8 @@ void DynamicsScreen::draw(UiContext& ui) {
         peakWhFrHave_ = false;
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Session peaks. Wheel speed uses the 21.56 in rolling diameter on WheelRPM_FL and WheelRPM_FR.");
+        ImGui::SetTooltip(
+            "Session peaks. Wheel speed uses the 21.56 in rolling diameter on WheelRPM_FL and WheelRPM_FR.");
     }
     ImGui::SameLine(0.0f, 8.0f);
     if (ImGui::SmallButton("Peak times")) {
@@ -449,71 +457,77 @@ void DynamicsScreen::draw(UiContext& ui) {
     theme::popSmallFont();
 
     theme::pushPlotFont();
-    const ImVec2 ggMin = ImGui::GetCursorScreenPos();
-    if (ImPlot::BeginPlot("##gg", ImVec2(ggSide, ggSide), ImPlotFlags_Equal | ImPlotFlags_NoLegend)) {
-        ImPlot::SetupAxes("Long G", "Lat G");
-        const double span = ggViewSpan(windowPeaks);
-        ImPlot::SetupAxesLimits(-span, span, -span, span, ImPlotCond_Once);
-        plotCircle("0.5 g", 0.5, theme::withAlpha(theme::mutedFg(), 0.35f));
-        plotCircle("1.0 g", 1.0, theme::withAlpha(theme::mutedFg(), 0.55f));
-        if (!ggCloudX.empty()) {
-            if (!speedGgX[0].empty() || !speedGgX[1].empty() || !speedGgX[2].empty()) {
-                const char* labels[] = {"<15 mph", "15-35 mph", ">=35 mph"};
-                for (int band = 0; band < 3; ++band) {
-                    if (speedGgX[band].empty()) continue;
-                    const ImVec4 color = plotColor(static_cast<std::size_t>(band));
-                    ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 3.0f, color, 0.0f, color);
-                    ImPlot::PlotScatter(labels[band], speedGgX[band].data(), speedGgY[band].data(),
-                                        static_cast<int>(speedGgX[band].size()));
-                }
-            } else {
-                ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 3.5f, plotColor(0), 0.0f, plotColor(0));
-                ImPlot::PlotScatter("G-G", ggCloudX.data(), ggCloudY.data(), static_cast<int>(ggCloudX.size()));
-            }
-            drawGgPeaks(heldPeaks);
-            drawGgNow(ggX.back(), ggY.back());
-        } else {
-            ImPlot::PlotText("no IMU yet", 0.0, 0.0);
-        }
-        ImPlot::EndPlot();
-    }
-    ImGui::SetCursorScreenPos(ImVec2(ggMin.x + 8.0f, ggMin.y + 6.0f));
     if (drawGgImuCombo("##gg-imu", &imuIndex_)) {
         heldKey.clear();
         heldPeaks = {};
     }
-    if (!speedGgX[0].empty() || !speedGgX[1].empty() || !speedGgX[2].empty()) {
-        ImGui::SetCursorScreenPos(ImVec2(ggMin.x + 8.0f, ggMin.y + ggSide - 18.0f));
-        theme::pushSmallFont();
-        ImGui::TextUnformatted("Speed: <15 | 15-35 | 35+ mph");
-        theme::popSmallFont();
-    }
-    ImGui::SetCursorScreenPos(ImVec2(ggMin.x + ggSide + gap, ggMin.y));
-    ImGui::BeginGroup();
-    if (ImPlot::BeginPlot("##g-time", ImVec2(rightW, plotH))) {
-        ImPlot::SetupAxes("t (ms UTC)", "g");
-        ImPlot::SetupAxisLimits(ImAxis_X1, t1 - kWinMs, t1, ImPlotCond_Always);
-        ImPlot::SetupAxisLimits(ImAxis_Y1, -2.0, 2.0, ImPlotCond_Once);
-        plotLine("Long G", axT, axV, 0);
-        plotLine("Lat G", ayT, ayV, 1);
-        if (axT.empty() && ayT.empty()) {
-            ImPlot::PlotText("no IMU yet", t1 - kWinMs * 0.5, 0.0);
-        }
-        ImPlot::EndPlot();
-    }
-
-    if (ImPlot::BeginPlot("##wheel", ImVec2(rightW, plotH))) {
-        ImPlot::SetupAxes("t (ms UTC)", "mph");
-        ImPlot::SetupAxisLimits(ImAxis_X1, t1 - kWinMs, t1, ImPlotCond_Always);
-        plotLine("FL", flT, flMph, 0);
-        plotLine("FR", frT, frMph, 1);
-        if (flMph.empty() && frMph.empty()) {
-            ImPlot::PlotText("no wheel speed yet", t1 - kWinMs * 0.5, 0.0);
-        }
-        ImPlot::EndPlot();
-    }
+    drawChartBoard(
+        "mechanical.dynamics",
+        {{"gg",
+          "G-G",
+          {0, 0, 12, 22},
+          [&](ImVec2 size) {
+              if (ImPlot::BeginPlot("##gg", size, ImPlotFlags_Equal | ImPlotFlags_NoLegend)) {
+                  ImPlot::SetupAxes("Long G", "Lat G");
+                  const double span = ggViewSpan(windowPeaks);
+                  ImPlot::SetupAxesLimits(-span, span, -span, span, ImPlotCond_Once);
+                  plotCircle("0.5 g", 0.5, theme::withAlpha(theme::mutedFg(), 0.35f));
+                  plotCircle("1.0 g", 1.0, theme::withAlpha(theme::mutedFg(), 0.55f));
+                  if (!ggCloudX.empty()) {
+                      if (!speedGgX[0].empty() || !speedGgX[1].empty() || !speedGgX[2].empty()) {
+                          const char* labels[] = {"<15 mph", "15-35 mph", ">=35 mph"};
+                          for (int band = 0; band < 3; ++band) {
+                              if (speedGgX[band].empty()) continue;
+                              const ImVec4 color = plotColor(static_cast<std::size_t>(band));
+                              ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 3.0f, color, 0.0f, color);
+                              ImPlot::PlotScatter(labels[band], speedGgX[band].data(), speedGgY[band].data(),
+                                                  static_cast<int>(speedGgX[band].size()));
+                          }
+                      } else {
+                          ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 3.5f, plotColor(0), 0.0f,
+                                                     plotColor(0));
+                          ImPlot::PlotScatter("G-G", ggCloudX.data(), ggCloudY.data(),
+                                              static_cast<int>(ggCloudX.size()));
+                      }
+                      drawGgPeaks(heldPeaks);
+                      drawGgNow(ggX.back(), ggY.back());
+                  } else {
+                      ImPlot::PlotText("no IMU yet", 0.0, 0.0);
+                  }
+                  ImPlot::EndPlot();
+              }
+          }},
+         {"g-time",
+          "Acceleration",
+          {12, 0, 12, 14},
+          [&](ImVec2 size) {
+              if (ImPlot::BeginPlot("##g-time", size)) {
+                  ImPlot::SetupAxes("Time", "g");
+                  ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotClock);
+                  ImPlot::SetupAxisLimits(ImAxis_X1, t1 - kWinMs, t1, ImPlotCond_Always);
+                  ImPlot::SetupAxisLimits(ImAxis_Y1, -2.0, 2.0, ImPlotCond_Once);
+                  plotLine("Long G", axT, axV, 0);
+                  plotLine("Lat G", ayT, ayV, 1);
+                  if (axT.empty() && ayT.empty()) {
+                      ImPlot::PlotText("no IMU yet", t1 - kWinMs * 0.5, 0.0);
+                  }
+                  ImPlot::EndPlot();
+              }
+          }},
+         {"wheel", "Wheel speed", {12, 14, 12, 14}, [&](ImVec2 size) {
+              if (ImPlot::BeginPlot("##wheel", size)) {
+                  ImPlot::SetupAxes("Time", "mph");
+                  ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotClock);
+                  ImPlot::SetupAxisLimits(ImAxis_X1, t1 - kWinMs, t1, ImPlotCond_Always);
+                  plotLine("FL", flT, flMph, 0);
+                  plotLine("FR", frT, frMph, 1);
+                  if (flMph.empty() && frMph.empty()) {
+                      ImPlot::PlotText("no wheel speed yet", t1 - kWinMs * 0.5, 0.0);
+                  }
+                  ImPlot::EndPlot();
+              }
+          }}});
     theme::popPlotFont();
-    ImGui::EndGroup();
     ImGui::PopStyleVar();
 }
 

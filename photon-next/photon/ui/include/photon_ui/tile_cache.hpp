@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace photon::ui {
@@ -71,6 +72,9 @@ struct Tile {
 };
 
 struct PlotArrays {
+    // Explicit breaks (from, to) for forEachPlotSegment. v2 tiles mark gaps with a NaN
+    // point instead, so this stays empty for them; both break the line.
+    std::vector<std::pair<double, double>> gaps;
     std::vector<double> t;
     std::vector<double> y;
     std::vector<double> yMin;

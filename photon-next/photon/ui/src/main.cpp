@@ -22,6 +22,7 @@
 #include <objbase.h>
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,7 +32,9 @@
 #ifdef __EMSCRIPTEN__
 namespace {
 photon::ui::App gApp;
-void loop() { gApp.frame(); }
+void loop() {
+    gApp.frame();
+}
 }  // namespace
 #endif
 
@@ -55,8 +58,8 @@ void photonSymbolize(void* const* frames, USHORT n) {
         DWORD lineDisp = 0;
         if (SymFromAddr(proc, addr, &disp, sym)) {
             if (SymGetLineFromAddr64(proc, addr, &lineDisp, &line)) {
-                std::fprintf(stderr, "  #%u %s + 0x%llx  %s:%lu\n", static_cast<unsigned>(i),
-                             sym->Name, static_cast<unsigned long long>(disp), line.FileName,
+                std::fprintf(stderr, "  #%u %s + 0x%llx  %s:%lu\n", static_cast<unsigned>(i), sym->Name,
+                             static_cast<unsigned long long>(disp), line.FileName,
                              static_cast<unsigned long>(line.LineNumber));
             } else {
                 std::fprintf(stderr, "  #%u %s + 0x%llx\n", static_cast<unsigned>(i), sym->Name,
@@ -84,7 +87,8 @@ LONG WINAPI photonCrashFilter(EXCEPTION_POINTERS* info) {
 }
 
 LONG WINAPI photonVectored(EXCEPTION_POINTERS* info) {
-    const DWORD code = info != nullptr && info->ExceptionRecord != nullptr ? info->ExceptionRecord->ExceptionCode : 0;
+    const DWORD code =
+        info != nullptr && info->ExceptionRecord != nullptr ? info->ExceptionRecord->ExceptionCode : 0;
     // Heap corruption / failfast often skip the unhandled filter. Log first-chance.
     if (code != 0xC0000005ul && code != 0xC0000374ul && code != 0xC0000409ul) {
         return EXCEPTION_CONTINUE_SEARCH;
@@ -104,7 +108,8 @@ void printUsage() {
                  "  --password P    LAN password sent in the hello (or PHOTON_PASSWORD); Cloudflare needs none\n"
                  "  --shared        Shared-console path (default). Catalog pin matches laptop UI\n"
                  "  --private       Loopback console path\n"
-                 "  --screen ID     Open this tab (pit, plots, live, analysis, ...)\n");
+                 "  --screen ID     Open this tab (pit, dashboard, plots, mechanical, pdu, live, can)\n"
+                 "  --capture BMP   Render a hidden QA frame and exit (--width, --height, --frames)\n");
 }
 
 bool parseArgs(int argc, char** argv, photon::ui::NativePageOptions& opt) {
@@ -136,6 +141,22 @@ bool parseArgs(int argc, char** argv, photon::ui::NativePageOptions& opt) {
         if (std::strcmp(arg, "-h") == 0 || std::strcmp(arg, "--help") == 0) {
             printUsage();
             std::exit(0);
+        }
+        if (const char* v = take("--capture")) {
+            opt.capturePath = v;
+            continue;
+        }
+        if (const char* v = take("--width")) {
+            opt.captureWidth = std::clamp(std::atoi(v), 400, 3840);
+            continue;
+        }
+        if (const char* v = take("--height")) {
+            opt.captureHeight = std::clamp(std::atoi(v), 400, 2160);
+            continue;
+        }
+        if (const char* v = take("--frames")) {
+            opt.captureFrames = std::clamp(std::atoi(v), 3, 3600);
+            continue;
         }
         if (const char* v = take("--quit-after-ms")) {
             opt.quitAfterMs = std::strtod(v, nullptr);

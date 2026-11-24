@@ -26,12 +26,13 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
-#include <span>
 #include <cstring>
+#include <span>
 #include <string>
 #include <vector>
 
 #ifdef __EMSCRIPTEN__
+// clang-format off
 EM_JS(void, photon_copy_screen_param, (char* buf, int n), {
     var params = new URLSearchParams(window.location.search);
     var s = params.get("screen");
@@ -40,6 +41,7 @@ EM_JS(void, photon_copy_screen_param, (char* buf, int n), {
     }
     stringToUTF8(s, buf, n);
 });
+// clang-format on
 #else
 extern "C" void photon_copy_screen_param(char* buf, int n);
 #endif
@@ -101,8 +103,17 @@ bool App::init() {
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
 
-    window_ = SDL_CreateWindow("photon", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1440, 900,
-                               SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+    int width = 1440, height = 900;
+    Uint32 windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+#ifndef __EMSCRIPTEN__
+    if (!nativePageOptions().capturePath.empty()) {
+        width = nativePageOptions().captureWidth;
+        height = nativePageOptions().captureHeight;
+        windowFlags |= SDL_WINDOW_HIDDEN;
+    }
+#endif
+    window_ = SDL_CreateWindow("photon", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
+                               windowFlags);
     if (window_ == nullptr) {
         std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         return false;
@@ -118,6 +129,8 @@ bool App::init() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImPlot::CreateContext();
+    ImPlot::GetInputMap().ZoomMod = ImGuiMod_Ctrl;
+    ImPlot::GetInputMap().OverrideMod = ImGuiMod_None;
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigDpiScaleFonts = true;
@@ -149,7 +162,8 @@ bool App::init() {
     // info.win exists only in an SDL built with its Windows video driver.
     SDL_SysWMinfo wminfo{};
     SDL_VERSION(&wminfo.version);
-    if (SDL_GetWindowWMInfo(window_, &wminfo) && wminfo.subsystem == SDL_SYSWM_WINDOWS) {
+    if (nativePageOptions().capturePath.empty() && SDL_GetWindowWMInfo(window_, &wminfo) &&
+        wminfo.subsystem == SDL_SYSWM_WINDOWS) {
         nativeHostAttach(wminfo.info.win.window);
     }
 #endif
@@ -158,23 +172,24 @@ bool App::init() {
     screens_.push_back(std::make_unique<PitScreen>());
     screens_.push_back(std::make_unique<DashboardScreen>());
     screens_.push_back(std::make_unique<PlotsScreen>());
-    screens_.push_back(std::make_unique<DynamicsScreen>());
     screens_.push_back(std::make_unique<MechanicalScreen>());
     screens_.push_back(std::make_unique<PduScreen>());
     screens_.push_back(std::make_unique<LiveViewScreen>());
-    screens_.push_back(std::make_unique<Scene3dScreen>());
     screens_.push_back(std::make_unique<CanScreen>());
-    screens_.push_back(std::make_unique<NetworkScreen>());
-    screens_.push_back(std::make_unique<AnalysisScreen>());
-    for (auto& screen : screens_) {
-        if (auto* analysis = dynamic_cast<AnalysisScreen*>(screen.get())) {
-            analysis->attachTransport(client_);
-            break;
-        }
-    }
-
     char want[32]{};
     photon_copy_screen_param(want, static_cast<int>(sizeof(want)));
+    if (std::strcmp(want, "dynamics") == 0) {
+        for (auto& screen : screens_)
+            if (auto* mechanical = dynamic_cast<MechanicalScreen*>(screen.get())) mechanical->openDynamics();
+        std::strcpy(want, "mechanical");
+    } else if (std::strcmp(want, "scene3d") == 0)
+        std::strcpy(want, "live");
+    else if (std::strcmp(want, "analysis") == 0)
+        std::strcpy(want, "plots");
+    else if (std::strcmp(want, "network") == 0) {
+        std::strcpy(want, "pit");
+        openConnection_ = true;
+    }
     if (want[0] != '\0') {
         for (int i = 0; i < static_cast<int>(screens_.size()); ++i) {
             if (std::strcmp(screens_[static_cast<std::size_t>(i)]->id(), want) == 0) {
@@ -275,6 +290,24 @@ void App::frame() {
     client_.tick(nowMs());
 #endif
     flushPlotImageExport();
+#ifndef __EMSCRIPTEN__
+    if (!nativePageOptions().capturePath.empty() && ++captureFrame_ >= nativePageOptions().captureFrames) {
+        std::vector<unsigned char> pixels(static_cast<std::size_t>(fbW) * fbH * 4);
+        glReadPixels(0, 0, fbW, fbH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        const std::size_t stride = static_cast<std::size_t>(fbW) * 4;
+        for (int y = 0; y < fbH / 2; ++y)
+            std::swap_ranges(pixels.begin() + y * stride, pixels.begin() + (y + 1) * stride,
+                             pixels.begin() + (fbH - 1 - y) * stride);
+        SDL_Surface* surface =
+            SDL_CreateRGBSurfaceWithFormatFrom(pixels.data(), fbW, fbH, 32, fbW * 4, SDL_PIXELFORMAT_RGBA32);
+        if (surface) {
+            if (SDL_SaveBMP(surface, nativePageOptions().capturePath.c_str()) != 0)
+                std::fprintf(stderr, "Capture failed: %s\n", SDL_GetError());
+            SDL_FreeSurface(surface);
+        }
+        running_ = false;
+    }
+#endif
     SDL_GL_SwapWindow(window_);
 }
 
@@ -282,10 +315,10 @@ void App::drawShell() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                             ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoScrollbar |
-                             ImGuiWindowFlags_NoScrollWithMouse;
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                             ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus |
+                             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::Begin("##photon", nullptr, flags);
@@ -313,12 +346,8 @@ void App::drawShell() {
     ImGui::PopStyleVar();
     if (active_ >= 0 && active_ < static_cast<int>(screens_.size())) {
         screens_[static_cast<std::size_t>(active_)]->draw(ctx);
-        const char* sid = screens_[static_cast<std::size_t>(active_)]->id();
-        if (std::strcmp(sid, "scene3d") != 0 && std::strcmp(sid, "live") != 0 &&
-            std::strcmp(sid, "pit") != 0) {
-            hideMaps3d();
-        }
     }
+    finishMaps3dFrame();
     ImGui::EndChild();
     ImGui::End();
     const bool popupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
@@ -333,11 +362,7 @@ void App::drawTitlebar(ImVec2 size) {
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 p1 = ImVec2(p0.x + size.x, p0.y + size.y);
     draw->AddRectFilled(p0, p1, theme::u32(theme::titlebar()));
-    if (theme::mode() == theme::Mode::Falcon) {
-        draw->AddRectFilled(ImVec2(p0.x, p1.y - 2.0f), p1, theme::u32(theme::accent()));
-    } else {
-        draw->AddLine(ImVec2(p0.x, p1.y - 1.0f), ImVec2(p1.x, p1.y - 1.0f), theme::u32(theme::border()));
-    }
+    draw->AddLine(ImVec2(p0.x, p1.y - 1.0f), ImVec2(p1.x, p1.y - 1.0f), theme::u32(theme::border()));
 
     const ImVec2 pad = theme::kTitlebarPadding;
     const float btnH = size.y - pad.y * 2.0f;
@@ -346,29 +371,42 @@ void App::drawTitlebar(ImVec2 size) {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, theme::kFrameRounding);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 6.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
-    for (int i = 0; i < static_cast<int>(screens_.size()); ++i) {
-        const bool selected = i == active_;
-        if (selected) {
-            ImGui::PushStyleColor(ImGuiCol_Button, theme::withAlpha(theme::foreground(), 0.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::withAlpha(theme::foreground(), 0.06f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::withAlpha(theme::foreground(), 0.10f));
-            ImGui::PushStyleColor(ImGuiCol_Text, theme::foreground());
-        } else {
-            ImGui::PushStyleColor(ImGuiCol_Button, theme::withAlpha(theme::muted(), 0.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::withAlpha(theme::foreground(), 0.05f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::withAlpha(theme::foreground(), 0.08f));
-            ImGui::PushStyleColor(ImGuiCol_Text, theme::mutedFg());
+    const bool compact = size.x < 1300.0f;
+    if (compact) {
+        ImGui::SetNextItemWidth(180);
+        if (ImGui::BeginCombo("##screen-picker", screens_[static_cast<std::size_t>(active_)]->label())) {
+            for (int i = 0; i < static_cast<int>(screens_.size()); ++i) {
+                if (ImGui::Selectable(screens_[static_cast<std::size_t>(i)]->label(), i == active_)) {
+                    active_ = i;
+                }
+            }
+            ImGui::EndCombo();
         }
-        if (ImGui::Button(screens_[static_cast<std::size_t>(i)]->label(), ImVec2(0.0f, btnH))) {
-            active_ = i;
+    } else {
+        for (int i = 0; i < static_cast<int>(screens_.size()); ++i) {
+            const bool selected = i == active_;
+            if (selected) {
+                ImGui::PushStyleColor(ImGuiCol_Button, theme::withAlpha(theme::foreground(), 0.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::withAlpha(theme::foreground(), 0.06f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::withAlpha(theme::foreground(), 0.10f));
+                ImGui::PushStyleColor(ImGuiCol_Text, theme::foreground());
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Button, theme::withAlpha(theme::muted(), 0.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::withAlpha(theme::foreground(), 0.05f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::withAlpha(theme::foreground(), 0.08f));
+                ImGui::PushStyleColor(ImGuiCol_Text, theme::mutedFg());
+            }
+            if (ImGui::Button(screens_[static_cast<std::size_t>(i)]->label(), ImVec2(0.0f, btnH))) {
+                active_ = i;
+            }
+            if (selected) {
+                const ImVec2 a = ImGui::GetItemRectMin();
+                const ImVec2 b = ImGui::GetItemRectMax();
+                draw->AddRectFilled(ImVec2(a.x, b.y - 2.0f), ImVec2(b.x, b.y), theme::u32(theme::chrome()));
+            }
+            ImGui::PopStyleColor(4);
+            ImGui::SameLine();
         }
-        if (selected) {
-            const ImVec2 a = ImGui::GetItemRectMin();
-            const ImVec2 b = ImGui::GetItemRectMax();
-            draw->AddRectFilled(ImVec2(a.x, b.y - 2.0f), ImVec2(b.x, b.y), theme::u32(theme::chrome()));
-        }
-        ImGui::PopStyleColor(4);
-        ImGui::SameLine();
     }
     ImGui::PopStyleVar(3);
     ImGui::EndGroup();
@@ -404,28 +442,52 @@ void App::drawTitlebar(ImVec2 size) {
     const ImVec4 linkColor = link.health == LinkHealth::Stale ? theme::warning() : theme::danger();
     const ImVec2 linkSz = linkText.empty() ? ImVec2(0.0f, 0.0f) : ImGui::CalcTextSize(linkText.c_str());
     const float themeW = 64.0f;
-    const float clusterW = themeW + clusterGap + stateSz.x + clusterGap + sourceSz.x + clusterGap + antSz.x +
+    const float clusterW = themeW + clusterGap + stateSz.x + ImGui::GetStyle().FramePadding.x * 2.0f + clusterGap +
+                           sourceSz.x + clusterGap + antSz.x +
                            (linkText.empty() ? 0.0f : clusterGap + linkSz.x) + clusterGap + clockSz.x;
-    ImGui::SetCursorScreenPos(ImVec2(p1.x - clusterW - pad.x, p0.y + pad.y));
-    ImGui::BeginGroup();
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(clusterGap, 0.0f));
-    theme::drawSwitcher(ImVec2(themeW, btnH));
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(stateColor(client_.state()), "%s", client_.stateLabel());
-    ImGui::SameLine();
-    ImGui::TextColored(theme::primary(), "%s", source.c_str());
-    ImGui::SameLine();
-    ImGui::TextColored(antenna != nullptr ? theme::success() : theme::mutedFg(), "%s", antBuf);
-    if (!linkText.empty()) {
+    if (compact) {
         ImGui::SameLine();
-        ImGui::TextColored(linkColor, "%s", linkText.c_str());
+        if (ImGui::SmallButton("Controls")) ImGui::OpenPopup("##controls");
+        ImGui::SameLine();
+        if (ImGui::SmallButton(client_.stateLabel())) openConnection_ = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Connection settings");
     }
-    ImGui::SameLine();
-    ImGui::TextUnformatted(clock);
-    ImGui::PopStyleVar();
-    ImGui::EndGroup();
-
+    const bool controlsOpen = compact && ImGui::BeginPopup("##controls");
+    if (!compact || controlsOpen) {
+        if (!compact) ImGui::SetCursorScreenPos(ImVec2(p1.x - clusterW - pad.x, p0.y + pad.y));
+        ImGui::BeginGroup();
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(clusterGap, 0.0f));
+        theme::drawSwitcher(ImVec2(themeW, btnH));
+        if (!compact) ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text, stateColor(client_.state()));
+        if (ImGui::SmallButton(client_.stateLabel())) openConnection_ = true;
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Connection settings");
+        if (!compact) ImGui::SameLine();
+        ImGui::TextColored(theme::primary(), "%s", source.c_str());
+        if (!compact) ImGui::SameLine();
+        ImGui::TextColored(antenna != nullptr ? theme::success() : theme::mutedFg(), "%s", antBuf);
+        if (!linkText.empty()) {
+            if (!compact) ImGui::SameLine();
+            ImGui::TextColored(linkColor, "%s", linkText.c_str());
+        }
+        if (!compact) ImGui::SameLine();
+        ImGui::TextUnformatted(clock);
+        ImGui::PopStyleVar();
+        ImGui::EndGroup();
+        if (controlsOpen) ImGui::EndPopup();
+    }
+    if (openConnection_) {
+        ImGui::OpenPopup("##connection");
+        openConnection_ = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopup("##connection")) {
+        UiContext context{arena_, client_};
+        connection_.draw(context);
+        ImGui::EndPopup();
+    }
     ImGui::SetCursorScreenPos(ImVec2(p0.x, p1.y));
 }
 

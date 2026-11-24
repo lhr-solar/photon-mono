@@ -676,17 +676,12 @@ void SignalMap::fillCells(ClientArena& arena) const {
     const ResolvedMux* volt = mux("cell_voltage");
     const ResolvedMux* temp = mux("cell_temp");
     if (volt == nullptr || !volt->mapped || volt->count <= 0) {
+        arena.setMappedCells({}, {}, {});
         return;
     }
-    // Keep the last pack. Zeroing unseen taps made cells blink off while the
-    // next mux cycle / 60s L0 tile was still in flight.
-    std::vector<float> voltages = arena.cells().voltage;
-    std::vector<float> temps = arena.cells().temp;
-    std::vector<double> tapTs = arena.cells().tapTs;
-    fillFromMux(arena.ring(volt->indexId), arena.ring(volt->valueId), voltages, &tapTs, volt->count, false);
-    if (temp != nullptr && temp->mapped) {
-        fillFromMux(arena.ring(temp->indexId), arena.ring(temp->valueId), temps, nullptr, temp->count, false);
-    }
+    std::vector<float> voltages;
+    std::vector<float> temps;
+    std::vector<double> tapTs;
     const auto cursor = arena.effectiveCursorMs();
     if (!arena.timelineIsLive() && cursor != 0 &&
         arena.tiles().runMaxMs() > arena.tiles().runMinMs()) {
@@ -695,12 +690,21 @@ void SignalMap::fillCells(ClientArena& arena) const {
         const auto idxPlot = arena.tiles().gatherL0(volt->indexId, fromMs, toMs);
         const auto valPlot = arena.tiles().gatherL0(volt->valueId, fromMs, toMs);
         applyMuxSeries(idxPlot.t.data(), idxPlot.y.data(), idxPlot.t.size(), valPlot.t.data(),
-                       valPlot.y.data(), valPlot.t.size(), voltages, &tapTs, volt->count, false);
+                       valPlot.y.data(), valPlot.t.size(), voltages, &tapTs, volt->count, true);
         if (temp != nullptr && temp->mapped) {
             const auto tIdx = arena.tiles().gatherL0(temp->indexId, fromMs, toMs);
             const auto tVal = arena.tiles().gatherL0(temp->valueId, fromMs, toMs);
             applyMuxSeries(tIdx.t.data(), tIdx.y.data(), tIdx.t.size(), tVal.t.data(), tVal.y.data(),
-                           tVal.t.size(), temps, nullptr, temp->count, false);
+                           tVal.t.size(), temps, nullptr, temp->count, true);
+        }
+    } else {
+        // Retain unseen live taps between mux cycles, within this session.
+        voltages = arena.cells().voltage;
+        temps = arena.cells().temp;
+        tapTs = arena.cells().tapTs;
+        fillFromMux(arena.ring(volt->indexId), arena.ring(volt->valueId), voltages, &tapTs, volt->count, false);
+        if (temp != nullptr && temp->mapped) {
+            fillFromMux(arena.ring(temp->indexId), arena.ring(temp->valueId), temps, nullptr, temp->count, false);
         }
     }
     if (temps.size() < voltages.size()) {

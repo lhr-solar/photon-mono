@@ -17,6 +17,9 @@ void drawScene3DView(ClientArena& arena, ImVec2 size, bool overlay, bool hostMap
 // Hide the OSM / MapLibre 3D HTML overlay when leaving the 3D tab.
 void hideMaps3d();
 
+// Hide an external map unless a visible scene actually presented it this frame.
+void finishMaps3dFrame();
+
 // ImGui popup IDs are hashed with the current window, so name checks miss.
 // A hold-off flag is what actually keeps the DOM / WebView2 overlay down.
 void setMapsOverlayHoldOff(bool on);

@@ -11,6 +11,27 @@
 
 namespace photon::ui {
 
+inline bool plotTimesCrossGap(double lo, double hi, const std::vector<std::pair<double, double>>& gaps) {
+    for (const auto& gap : gaps) {
+        if (gap.first > hi) break;
+        if (lo < gap.second && hi >= gap.first) return true;
+    }
+    return false;
+}
+
+template <typename Draw>
+inline void forEachPlotSegment(const std::vector<double>& times,
+                               const std::vector<std::pair<double, double>>& gaps, Draw&& draw) {
+    std::size_t start = 0;
+    for (std::size_t i = 1; i < times.size(); ++i) {
+        if (plotTimesCrossGap(times[i - 1], times[i], gaps)) {
+            draw(start, i - start);
+            start = i;
+        }
+    }
+    if (start < times.size()) draw(start, times.size() - start);
+}
+
 inline void capPlotArrays(PlotArrays& a, std::uint32_t maxPoints) {
     if (maxPoints == 0 || a.t.size() <= maxPoints) {
         return;
@@ -36,19 +57,21 @@ inline void capPlotArrays(PlotArrays& a, std::uint32_t maxPoints) {
     }
     while (a.t.size() > maxPoints && a.t.size() >= 2) {
         PlotArrays next;
+        next.gaps = a.gaps;
         next.envelope = true;
         next.incomplete = a.incomplete;
         next.t.reserve((a.t.size() + 1) / 2);
         next.y.reserve((a.t.size() + 1) / 2);
         next.yMin.reserve((a.t.size() + 1) / 2);
         next.yMax.reserve((a.t.size() + 1) / 2);
-        for (std::size_t i = 0; i < a.t.size(); i += 2) {
-            if (i + 1 >= a.t.size()) {
+        for (std::size_t i = 0; i < a.t.size();) {
+            if (i + 1 >= a.t.size() || plotTimesCrossGap(a.t[i], a.t[i + 1], a.gaps)) {
                 next.t.push_back(a.t[i]);
                 next.y.push_back(a.y[i]);
                 next.yMin.push_back(i < a.yMin.size() ? a.yMin[i] : a.y[i]);
                 next.yMax.push_back(i < a.yMax.size() ? a.yMax[i] : a.y[i]);
-                break;
+                ++i;
+                continue;
             }
             const double y0 = a.y[i];
             const double y1 = a.y[i + 1];
@@ -60,7 +83,9 @@ inline void capPlotArrays(PlotArrays& a, std::uint32_t maxPoints) {
             next.y.push_back((y0 + y1) * 0.5);
             next.yMin.push_back(std::min(mn0, mn1));
             next.yMax.push_back(std::max(mx0, mx1));
+            i += 2;
         }
+        if (next.t.size() >= a.t.size()) break;
         a = std::move(next);
     }
 }
@@ -280,6 +305,29 @@ inline void shiftPlotWindow(double& lo, double& hi, double deltaMs, double minBo
             lo = minBound;
         }
     }
+}
+
+// Exploration keeps the zoomed span, even when it exceeds the recording.
+// Permit margins at the ends while keeping some recorded data in the window.
+inline void panTimeWindow(double& lo, double& hi, double delta, double dataMin = 0.0,
+                          double dataMax = 0.0) {
+    const double span = hi - lo;
+    if (!std::isfinite(delta) || !std::isfinite(lo) || !std::isfinite(hi) || !(span > 0.0)) return;
+    double next = lo + delta;
+    if (dataMax > dataMin) {
+        const double overlap = std::min(span * 0.1, dataMax - dataMin);
+        next = std::clamp(next, dataMin - span + overlap, dataMax - overlap);
+    }
+    lo = std::max(0.0, next);
+    hi = lo + span;
+}
+
+inline void panValueWindow(double& lo, double& hi, double pixelDelta, double plotHeight) {
+    if (!std::isfinite(lo) || !std::isfinite(hi) || !(hi > lo) || !std::isfinite(pixelDelta) ||
+        !std::isfinite(plotHeight) || !(plotHeight > 0.0)) return;
+    const double delta = pixelDelta / plotHeight * (hi - lo);
+    lo += delta;
+    hi += delta;
 }
 
 inline constexpr float kPlotWindowMinSec = 2.0f;

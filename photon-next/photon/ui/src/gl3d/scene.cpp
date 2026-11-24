@@ -112,6 +112,9 @@ void photon_maps3d_interactive(int on);
 #endif
 namespace photon::ui {
 namespace {
+int gMapsPresentedFrame = -1;
+}
+namespace {
 
 struct Pose {
     float steerDeg = 0.0f;
@@ -688,17 +691,6 @@ void drawHud(ImVec2 origin, ImVec2 size) {
     draw->AddRectFilled(ImVec2(p.x - 8.0f, p.y - 4.0f), ImVec2(p.x + ts.x + 8.0f, p.y + ts.y + 4.0f),
                         theme::u32(theme::withAlpha(theme::card(), 0.82f)), 6.0f);
     draw->AddText(p, theme::u32(theme::primary()), line);
-    char gps[80];
-    if (gMaps.haveFix) {
-        std::snprintf(gps, sizeof(gps), "GPS  %0.6f  %0.6f", gMaps.lastLat, gMaps.lastLon);
-    } else {
-        std::snprintf(gps, sizeof(gps), "No GPS fix");
-    }
-    const ImVec2 gs = ImGui::CalcTextSize(gps);
-    const ImVec2 gp(origin.x + theme::kHudInset, origin.y + size.y - gs.y - theme::kHudInset);
-    draw->AddRectFilled(ImVec2(gp.x - 6.0f, gp.y - 3.0f), ImVec2(gp.x + gs.x + 6.0f, gp.y + gs.y + 3.0f),
-                        theme::u32(theme::withAlpha(theme::card(), 0.82f)), 6.0f);
-    draw->AddText(gp, theme::u32(gMaps.haveFix ? theme::success() : theme::warning()), gps);
     if (runtime().loading()) {
         const ImVec2 w = ImGui::CalcTextSize(runtime().loadStatus());
         const ImVec2 lp(origin.x + theme::kHudInset, origin.y + theme::kHudInset);
@@ -1072,6 +1064,7 @@ void drawScene3DView(ClientArena& arena, ImVec2 size, bool overlay, bool hostMap
                                static_cast<double>(gMaps.scale), static_cast<double>(gMaps.range),
                                gMaps.viewMode == 1 ? 0.0 : static_cast<double>(gMaps.tilt), gMaps.follow ? 1 : 0);
             photon_maps3d_show(1);
+            gMapsPresentedFrame = ImGui::GetFrameCount();
         }
     } else {
         if (!wantMaps) {
@@ -1113,6 +1106,10 @@ bool gMapsHoldOff = false;
 }
 
 void hideMaps3d() { photon_maps3d_show(0); }
+
+void finishMaps3dFrame() {
+    if (gMapsPresentedFrame != ImGui::GetFrameCount()) hideMaps3d();
+}
 
 void setMapsOverlayHoldOff(bool on) {
     gMapsHoldOff = on;

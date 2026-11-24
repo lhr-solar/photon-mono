@@ -1,8 +1,8 @@
 #include "photon_ui/catalog.hpp"
 #include "photon_ui/client.hpp"
+#include "photon_ui/scene3d.hpp"
 #include "photon_ui/screen.hpp"
 #include "photon_ui/signal_map.hpp"
-#include "photon_ui/scene3d.hpp"
 #include "photon_ui/theme.hpp"
 #include "photon_ui/video.hpp"
 #include "photon_ui/widgets.hpp"
@@ -61,7 +61,9 @@ ImVec4 voltageHeat(float v, const HeatScale& scale) {
     return heatColor(static_cast<float>(t));
 }
 
-float celsiusToFahrenheit(float c) { return c * (9.0f / 5.0f) + 32.0f; }
+float celsiusToFahrenheit(float c) {
+    return c * (9.0f / 5.0f) + 32.0f;
+}
 
 ImVec4 tempColorF(float f) {
     if (f < kCellTempGreenF) {
@@ -154,7 +156,7 @@ void drawCellStrip(const CellPack& cells, const HeatScale& scale, ImVec2 size) {
             const bool haveV = std::isfinite(v) && v > 0.05f;
             const ImVec4 heat = haveV ? voltageHeat(v, scale) : theme::muted();
             draw->AddRectFilled(a, b, theme::u32(theme::mixColor(theme::card(), theme::muted(), 0.22f)),
-                               theme::kTinyTileRounding);
+                                theme::kTinyTileRounding);
             draw->AddRectFilled(a, ImVec2(a.x + kCellHeatBarW, b.y), theme::u32(heat), 0.0f);
 
             char idxBuf[8];
@@ -181,15 +183,15 @@ void drawCellStrip(const CellPack& cells, const HeatScale& scale, ImVec2 size) {
             const float tempSize = theme::kSmallFontSize;
             const float tempLift = 2.0f;
             if (font != nullptr) {
-                draw->AddText(font, idxSize, ImVec2(textX, a.y + inset),
-                              theme::u32(theme::mutedFg()), idxBuf);
+                draw->AddText(font, idxSize, ImVec2(textX, a.y + inset), theme::u32(theme::mutedFg()),
+                              idxBuf);
             } else {
                 draw->AddText(ImVec2(textX, a.y + inset), theme::u32(theme::mutedFg()), idxBuf);
             }
             const ImVec2 vSz = font != nullptr ? font->CalcTextSizeA(valueSize, 1e9f, 0.0f, vBuf)
                                                : ImGui::CalcTextSize(vBuf);
-            const ImVec2 tSz = font != nullptr ? font->CalcTextSizeA(tempSize, 1e9f, 0.0f, tBuf)
-                                               : ImGui::CalcTextSize(tBuf);
+            const ImVec2 tSz =
+                font != nullptr ? font->CalcTextSizeA(tempSize, 1e9f, 0.0f, tBuf) : ImGui::CalcTextSize(tBuf);
             float vY = a.y + inset + idxSize + 1.0f;
             float tY = b.y - tSz.y - tempLift;
             const float minGap = 2.0f;
@@ -197,11 +199,9 @@ void drawCellStrip(const CellPack& cells, const HeatScale& scale, ImVec2 size) {
                 vY = a.y + inset + idxSize;
                 tY = b.y - tSz.y - tempLift;
             }
-            draw->AddText(font, valueSize,
-                          ImVec2(textX + std::max(0.0f, (textW - vSz.x) * 0.5f), vY),
+            draw->AddText(font, valueSize, ImVec2(textX + std::max(0.0f, (textW - vSz.x) * 0.5f), vY),
                           theme::u32(haveV ? theme::foreground() : theme::mutedFg()), vBuf);
-            draw->AddText(font, tempSize,
-                          ImVec2(textX + std::max(0.0f, (textW - tSz.x) * 0.5f), tY),
+            draw->AddText(font, tempSize, ImVec2(textX + std::max(0.0f, (textW - tSz.x) * 0.5f), tY),
                           theme::u32(tempColorF(tempF)), tBuf);
 
             ImGui::SetCursorScreenPos(a);
@@ -478,7 +478,8 @@ void drawPedalRow(const char* name, const Vital& v, ImVec4 fill) {
     const float barX = p.x + nameCol;
     const float barW = std::max(8.0f, w - nameCol - pctSz.x - 8.0f);
     const float barY = p.y + (h - barH) * 0.5f;
-    draw->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barW, barY + barH), theme::u32(theme::muted()), 3.0f);
+    draw->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barW, barY + barH), theme::u32(theme::muted()),
+                        3.0f);
     const double full = (v.barMax > v.barMin) ? v.barMax : 3000.0;
     if (v.have) {
         const float frac = static_cast<float>(std::clamp(v.value / full, 0.0, 1.0));
@@ -514,7 +515,8 @@ void PitScreen::draw(UiContext& ui) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
 
     static constexpr const char* kRow1[] = {"pack_soc", "pack_voltage", "pack_current", "motor_rpm"};
-    static constexpr const char* kRow2[] = {"vehicle_speed_mph", "motor_temp", "inverter_temp", "array_power"};
+    static constexpr const char* kRow2[] = {"vehicle_speed_mph", "motor_temp", "inverter_temp",
+                                            "array_power"};
     const float tileW = (avail.x - gap * 3.0f) / 4.0f;
     for (int i = 0; i < 4; ++i) {
         if (i > 0) {
@@ -563,8 +565,7 @@ void PitScreen::draw(UiContext& ui) {
     const float solarW = 186.0f;
     const float ignW = 148.0f;
     const float auxW = 108.0f;
-    const float pedalW =
-        std::max(200.0f, avail.x - bpsW - ctW - permitW - solarW - ignW - auxW - gap * 6.0f);
+    const float pedalW = std::max(200.0f, avail.x - bpsW - ctW - permitW - solarW - ignW - auxW - gap * 6.0f);
     drawBpsCard(bps, ImVec2(bpsW, protH));
     ImGui::SameLine(0.0f, gap);
     drawContactorGrid(hvPlus, hvMinus, arrayMain, arrayPchg, motorMain, motorPchg, ImVec2(ctW, protH));
@@ -580,8 +581,7 @@ void PitScreen::draw(UiContext& ui) {
     drawPedalCard(throttle, front, rear, ImVec2(pedalW, protH));
 
     const float remain = ImGui::GetContentRegionAvail().y;
-    const float embedH =
-        std::max(96.0f, remain - kCellStripH - ImGui::GetStyle().ItemSpacing.y);
+    const float embedH = std::max(96.0f, remain - kCellStripH - ImGui::GetStyle().ItemSpacing.y);
     const float embedW = (avail.x - gap) * 0.5f;
     drawScene3DTile(ui.arena, ImVec2(embedW, embedH));
     ImGui::SameLine(0.0f, gap);

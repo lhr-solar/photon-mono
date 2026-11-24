@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
@@ -154,6 +155,27 @@ inline int formatLocalClock(std::uint64_t ms, char* buf, std::size_t n,
         return std::snprintf(buf, n, "%d:%02d:%02d.%03u %s", hour, tm.tm_min, tm.tm_sec, msec, ampm);
     }
     return std::snprintf(buf, n, "%d:%02d:%02d %s", hour, tm.tm_min, tm.tm_sec, ampm);
+}
+
+// ImPlot callback: show meaningful clock ticks rather than rounded epoch values.
+inline int formatPlotClock(double ms, char* buf, int size, void*) {
+    if (size <= 0 || !std::isfinite(ms) || ms < 0.0) return 0;
+    const auto stamp = static_cast<std::uint64_t>(std::llround(ms));
+    unsigned hour = static_cast<unsigned>(stamp / 3600000);
+    unsigned minute = static_cast<unsigned>((stamp / 60000) % 60);
+    unsigned second = static_cast<unsigned>((stamp / 1000) % 60);
+    if (unixMsLooksLikeWall(stamp)) {
+        std::tm tm{};
+        if (!localTmFromUnixMs(stamp, tm)) return 0;
+        hour = static_cast<unsigned>(tm.tm_hour);
+        minute = static_cast<unsigned>(tm.tm_min);
+        second = static_cast<unsigned>(tm.tm_sec);
+    }
+    const unsigned fraction = static_cast<unsigned>(stamp % 1000);
+    if (fraction != 0) {
+        return std::snprintf(buf, size, "%02u:%02u:%02u.%03u", hour, minute, second, fraction);
+    }
+    return std::snprintf(buf, size, "%02u:%02u:%02u", hour, minute, second);
 }
 
 struct TimelinePartRange {

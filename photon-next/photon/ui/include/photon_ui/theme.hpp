@@ -32,12 +32,11 @@ inline constexpr ColorScheme kDark = {
     .color7{0.00f, 0.00f, 0.00f, 1.00f},
 };
 
-// Falcon — SpaceX mission control: cool graphite, ice silver, mission red chrome.
-// Not Void: lifted pad black (not #000), visible graphite cards, red on chrome.
+// Falcon — cool graphite and ice silver. Accent stays in that gray, not red.
 inline constexpr ColorScheme kFalcon = {
     .color0{0.98f, 0.98f, 0.99f, 1.00f},
     .color1{0.78f, 0.80f, 0.84f, 1.00f},
-    .color2{0.91f, 0.13f, 0.16f, 1.00f},
+    .color2{0.78f, 0.80f, 0.84f, 1.00f},
     .color3{0.50f, 0.52f, 0.56f, 1.00f},
     .color4{0.18f, 0.19f, 0.22f, 1.00f},
     .color5{0.11f, 0.12f, 0.14f, 1.00f},
@@ -134,8 +133,8 @@ inline ImVec4 active() { return mixColor(scheme().color4, scheme().color1, 0.22f
 inline ImVec4 border() { return mixColor(scheme().color4, scheme().color0, 0.14f); }
 inline ImVec4 mutedFg() { return mixColor(scheme().color0, scheme().color7, 0.42f); }
 
-// Selected chrome: Void stays white; Falcon uses mission red.
-inline ImVec4 chrome() { return mode() == Mode::Falcon ? accent() : foreground(); }
+// Selected chrome stays the foreground on every theme, including Falcon.
+inline ImVec4 chrome() { return foreground(); }
 
 // Semantic status — desaturated so they sit on void black without neon.
 inline ImVec4 success() { return {0.42f, 0.78f, 0.52f, 1.0f}; }

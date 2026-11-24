@@ -25,7 +25,9 @@ NativePageOptions gNative{};
 }  // namespace
 
 #ifndef __EMSCRIPTEN__
-const NativePageOptions& nativePageOptions() { return gNative; }
+const NativePageOptions& nativePageOptions() {
+    return gNative;
+}
 #endif
 
 namespace {
@@ -111,7 +113,9 @@ std::string nativeScreenParam() {
 #endif
 }
 
-std::filesystem::path nativeStorePath(const char* key) { return keyFile(key); }
+std::filesystem::path nativeStorePath(const char* key) {
+    return keyFile(key);
+}
 
 std::string nativePassword() {
 #ifdef __EMSCRIPTEN__
@@ -168,15 +172,19 @@ void photon_download_text(const char* name, const char* text) {
     out.write(text, static_cast<std::streamsize>(std::strlen(text)));
 }
 
-void photon_download_png(const char* /*name*/, int /*w*/, int /*h*/, const unsigned char* /*rgba*/) {}
+void photon_download_png(const char* /*name*/, int /*w*/, int /*h*/, const unsigned char* /*rgba*/) {
+}
 
-void photon_pick_json() {}
+void photon_pick_json() {
+}
 
-void photon_pick_analysis_json() {}
+char* photon_theme_get() {
+    return photon_ls_get("photon-next.theme");
+}
 
-char* photon_theme_get() { return photon_ls_get("photon-next.theme"); }
-
-void photon_theme_set(const char* name) { photon_ls_set("photon-next.theme", name); }
+void photon_theme_set(const char* name) {
+    photon_ls_set("photon-next.theme", name);
+}
 
 void photon_copy_screen_param(char* buf, int n) {
     if (buf == nullptr || n <= 0) {

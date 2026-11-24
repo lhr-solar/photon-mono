@@ -1,13 +1,13 @@
 #include "photon_ui/custom_view.hpp"
 
 #include "photon/json.hpp"
-#include "photon/protocol.hpp"
 #include "photon_ui/client.hpp"
 #include "photon_ui/clock_format.hpp"
 #include "photon_ui/gg_plot.hpp"
 #include "photon_ui/plot_axis.hpp"
 #include "photon_ui/screen.hpp"
 #include "photon_ui/theme.hpp"
+#include "photon/protocol.hpp"
 
 #include "imgui.h"
 #include "implot.h"
@@ -20,14 +20,14 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <cstdint>
-#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -88,8 +88,8 @@ const ctrl::CatalogSignal* catalogSignal(const ClientArena& arena, const ViewSig
 
 bool shellButton(const char* label, bool selected, const char* id = nullptr) {
     if (selected) {
-        ImGui::PushStyleColor(ImGuiCol_Button,
-                              theme::withAlpha(theme::mixColor(theme::card(), theme::active(), 0.68f), 0.88f));
+        ImGui::PushStyleColor(
+            ImGuiCol_Button, theme::withAlpha(theme::mixColor(theme::card(), theme::active(), 0.68f), 0.88f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::withAlpha(theme::active(), 0.72f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::withAlpha(theme::active(), 0.88f));
         ImGui::PushStyleColor(ImGuiCol_Text, theme::foreground());
@@ -160,21 +160,6 @@ float scatterMarkerSize(const ViewSignal& src) {
     return 3.5f;
 }
 
-int parseYAxis(const json::Value& src) {
-    if (!src.contains("yAxis")) {
-        return 1;
-    }
-    const json::Value& axis = src["yAxis"];
-    if (axis.isString()) {
-        const std::string key = axis.asString();
-        if (key == "2" || key == "y2" || key == "Y2") {
-            return 2;
-        }
-        return 1;
-    }
-    return static_cast<int>(axis.asInt(1)) == 2 ? 2 : 1;
-}
-
 bool cellUsesDualY(const ViewCell& cell) {
     return cell.dualY && cell.kind == ViewCellKind::Line;
 }
@@ -209,32 +194,6 @@ struct PlotPngPending {
 
 PlotPngPending gPlotPng;
 
-const char* kindKey(ViewCellKind kind) {
-    if (kind == ViewCellKind::Value) {
-        return "list";
-    }
-    if (kind == ViewCellKind::Scatter) {
-        return "scatter";
-    }
-    if (kind == ViewCellKind::Histogram) {
-        return "histogram";
-    }
-    return "line";
-}
-
-ViewCellKind kindFromKey(std::string_view key) {
-    if (key == "list") {
-        return ViewCellKind::Value;
-    }
-    if (key == "scatter") {
-        return ViewCellKind::Scatter;
-    }
-    if (key == "histogram") {
-        return ViewCellKind::Histogram;
-    }
-    return ViewCellKind::Line;
-}
-
 std::size_t ringLogicalIndex(const SignalRing& ring, std::size_t logicalOldest) {
     if (ring.count < ring.cap) {
         return logicalOldest;
@@ -243,7 +202,7 @@ std::size_t ringLogicalIndex(const SignalRing& ring, std::size_t logicalOldest) 
 }
 
 int formatPlotTime(double tMs, char* buf, int size, void*) {
-    return formatLocalClock(tMs, buf, static_cast<std::size_t>(size));
+    return formatPlotClock(tMs, buf, size, nullptr);
 }
 
 struct RangeStats {
@@ -396,8 +355,7 @@ void binGgCloud(const std::vector<double>& x, const std::vector<double>& y, doub
     }
 }
 
-void pairScatter(const SignalRing& x, const SignalRing& y, std::vector<double>& xs,
-                 std::vector<double>& ys) {
+void pairScatter(const SignalRing& x, const SignalRing& y, std::vector<double>& xs, std::vector<double>& ys) {
     xs.clear();
     ys.clear();
     std::unordered_map<std::uint64_t, double> byTs;
@@ -498,213 +456,12 @@ ViewRect nextSlot(const CustomView& view, int w, int h) {
     return ViewRect{0, maxY, w, h};
 }
 
-ViewCell parseWidget(const json::Value& widget, int* nextId) {
-    ViewCell cell;
-    cell.id = widget["id"].asString();
-    if (cell.id.empty()) {
-        cell.id = "cell-" + std::to_string(*nextId);
-        ++*nextId;
-    }
-    const json::Value& rect = widget["rect"];
-    cell.rect.x = std::max(0, static_cast<int>(rect["x"].asInt()));
-    cell.rect.y = std::max(0, static_cast<int>(rect["y"].asInt()));
-    cell.rect.w = std::max(1, static_cast<int>(rect["w"].asInt(1)));
-    cell.rect.h = std::max(1, static_cast<int>(rect["h"].asInt(1)));
-    const json::Value& plot = widget["plot"];
-    cell.kind = kindFromKey(plot["type"].asString("line"));
-    cell.title = plot["title"].asString(cell.id);
-    cell.timeWindowSec = clampPlotWindowSec(static_cast<float>(plot["timeWindowSeconds"].asNumber(15.0)));
-    if (plot["options"].isObject()) {
-        const json::Value& options = plot["options"];
-        if (options.contains("legend")) {
-            cell.legend = options["legend"].asBool(true);
-        }
-        if (options.contains("dualY") && options["dualY"].isBool()) {
-            cell.dualY = cell.kind == ViewCellKind::Line && options["dualY"].asBool(false);
-        }
-        if (options.contains("yLocked") && options["yLocked"].isBool()) {
-            cell.yLocked = options["yLocked"].asBool(false);
-        }
-        if (options.contains("yUser") && options["yUser"].isBool()) {
-            cell.yUser = options["yUser"].asBool(false);
-            cell.yUserLo = options["yUserLo"].asNumber(0.0);
-            cell.yUserHi = options["yUserHi"].asNumber(0.0);
-            if (!(cell.yUserHi > cell.yUserLo)) {
-                cell.yUser = false;
-            }
-        }
-    }
-    const json::Value& sources = plot["sources"];
-    if (sources.isArray()) {
-        for (const json::Value& src : sources.asArray()) {
-            if (cell.sources.size() >= static_cast<std::size_t>(kMaxSources)) {
-                break;
-            }
-            ViewSignal sig;
-            sig.messageId = static_cast<std::uint32_t>(src["messageId"].asInt());
-            sig.messageName = src["messageName"].asString();
-            sig.signalName = src["signalName"].asString();
-            sig.label = src["label"].asString();
-            if (src.contains("color") && src["color"].isString()) {
-                ImVec4 parsed{};
-                if (parseHexColor(src["color"].asString(), &parsed)) {
-                    sig.color = formatHexColor(parsed);
-                }
-            }
-            if (src.contains("width") && src["width"].isNumber()) {
-                const float width = static_cast<float>(src["width"].asNumber());
-                if (width > 0.0f) {
-                    sig.width = clampf(width, kMinSeriesWidth, kMaxSeriesWidth);
-                }
-            }
-            if (src.contains("hidden") && src["hidden"].isBool()) {
-                sig.hidden = src["hidden"].asBool(false);
-            }
-            if (cell.kind == ViewCellKind::Line) {
-                sig.yAxis = parseYAxis(src);
-            }
-            cell.sources.push_back(std::move(sig));
-        }
-    }
-    return cell;
-}
-
-CustomView parsePanel(const json::Value& root, int* nextCell) {
-    CustomView view;
-    view.id = root["id"].asString("view");
-    view.name = root["name"].asString("View");
-    const json::Value& layout = root["layout"];
-    view.columns = clampi(static_cast<int>(layout["columns"].asInt(kGridCols)), 1, 48);
-    view.rowHeight = static_cast<float>(layout["rowHeight"].asNumber(kGridRowH));
-    if (view.rowHeight < 48.0f) {
-        view.rowHeight = 48.0f;
-    }
-    if (view.rowHeight > 1200.0f) {
-        view.rowHeight = 1200.0f;
-    }
-    view.gap = static_cast<float>(layout["gap"].asNumber(10.0));
-    if (view.gap < 0.0f) {
-        view.gap = 0.0f;
-    }
-    if (view.gap > 64.0f) {
-        view.gap = 64.0f;
-    }
-    if (layout.contains("locked") && layout["locked"].isBool()) {
-        view.locked = layout["locked"].asBool(false);
-    }
-    const json::Value& widgets = root["widgets"];
-    if (!widgets.isArray()) {
-        return view;
-    }
-    for (const json::Value& widget : widgets.asArray()) {
-        if (view.cells.size() >= static_cast<std::size_t>(kMaxCells)) {
-            break;
-        }
-        const std::string kind = widget["kind"].asString();
-        if (kind != "plot" && !kind.empty()) {
-            continue;
-        }
-        if (!widget["plot"].isObject() && kind != "plot" && !kind.empty()) {
-            continue;
-        }
-        if (!widget["plot"].isObject()) {
-            continue;
-        }
-        view.cells.push_back(parseWidget(widget, nextCell));
-    }
-    return view;
-}
-
-json::Value signalToJson(const ViewSignal& src, ViewCellKind kind) {
-    json::Object o;
-    o.emplace("messageId", json::Value(static_cast<int>(src.messageId)));
-    if (!src.messageName.empty()) {
-        o.emplace("messageName", json::Value(src.messageName));
-    }
-    if (!src.signalName.empty()) {
-        o.emplace("signalName", json::Value(src.signalName));
-    }
-    if (!src.label.empty()) {
-        o.emplace("label", json::Value(src.label));
-    }
-    if (!src.color.empty()) {
-        o.emplace("color", json::Value(src.color));
-    }
-    if (src.width > 0.0f) {
-        o.emplace("width", json::Value(static_cast<double>(src.width)));
-    }
-    if (src.hidden) {
-        o.emplace("hidden", json::Value(true));
-    }
-    if (kind == ViewCellKind::Line && src.yAxis == 2) {
-        o.emplace("yAxis", json::Value(2));
-    }
-    return json::Value(std::move(o));
-}
-
-json::Value cellToJson(const ViewCell& cell) {
-    json::Array sources;
-    for (const ViewSignal& src : cell.sources) {
-        sources.push_back(signalToJson(src, cell.kind));
-    }
-    json::Object options;
-    options.emplace("legend", json::Value(cell.legend));
-    if (cell.kind == ViewCellKind::Line && cell.dualY) {
-        options.emplace("dualY", json::Value(true));
-    }
-    if (cell.yLocked) {
-        options.emplace("yLocked", json::Value(true));
-    }
-    if (cell.yUser && cell.yUserHi > cell.yUserLo) {
-        options.emplace("yUser", json::Value(true));
-        options.emplace("yUserLo", json::Value(cell.yUserLo));
-        options.emplace("yUserHi", json::Value(cell.yUserHi));
-    }
-    json::Object plot;
-    plot.emplace("type", json::Value(std::string(kindKey(cell.kind))));
-    plot.emplace("title", json::Value(cell.title));
-    plot.emplace("useSource1TimeAsX", json::Value(cell.kind != ViewCellKind::Scatter));
-    plot.emplace("timeWindowSeconds", json::Value(static_cast<double>(cell.timeWindowSec)));
-    plot.emplace("sources", json::Value(std::move(sources)));
-    plot.emplace("options", json::Value(std::move(options)));
-    json::Object rect;
-    rect.emplace("x", json::Value(cell.rect.x));
-    rect.emplace("y", json::Value(cell.rect.y));
-    rect.emplace("w", json::Value(cell.rect.w));
-    rect.emplace("h", json::Value(cell.rect.h));
-    json::Object widget;
-    widget.emplace("id", json::Value(cell.id));
-    widget.emplace("kind", json::Value("plot"));
-    widget.emplace("rect", json::Value(std::move(rect)));
-    widget.emplace("plot", json::Value(std::move(plot)));
-    return json::Value(std::move(widget));
-}
-
-json::Value viewToJson(const CustomView& view) {
-    json::Array widgets;
-    for (const ViewCell& cell : view.cells) {
-        widgets.push_back(cellToJson(cell));
-    }
-    json::Object layout;
-    layout.emplace("columns", json::Value(view.columns));
-    layout.emplace("rowHeight", json::Value(static_cast<double>(view.rowHeight)));
-    layout.emplace("gap", json::Value(static_cast<double>(view.gap)));
-    if (view.locked) {
-        layout.emplace("locked", json::Value(true));
-    }
-    json::Object panel;
-    panel.emplace("id", json::Value(view.id));
-    panel.emplace("name", json::Value(view.name));
-    panel.emplace("layout", json::Value(std::move(layout)));
-    panel.emplace("widgets", json::Value(std::move(widgets)));
-    return json::Value(std::move(panel));
-}
-
 }  // namespace
 
 }  // namespace photon::ui
 
 #ifdef __EMSCRIPTEN__
+// clang-format off
 EM_JS(char*, photon_ls_get, (const char* key), {
     var v = localStorage.getItem(UTF8ToString(key));
     if (v === null || v === undefined) {
@@ -715,11 +472,15 @@ EM_JS(char*, photon_ls_get, (const char* key), {
     stringToUTF8(v, buf, len);
     return buf;
 });
+// clang-format on
 
+// clang-format off
 EM_JS(void, photon_ls_set, (const char* key, const char* value), {
     localStorage.setItem(UTF8ToString(key), UTF8ToString(value));
 });
+// clang-format on
 
+// clang-format off
 EM_JS(void, photon_download_text, (const char* name, const char* text), {
     var blob = new Blob([UTF8ToString(text)], {type: "application/json"});
     var a = document.createElement("a");
@@ -730,7 +491,9 @@ EM_JS(void, photon_download_text, (const char* name, const char* text), {
     document.body.removeChild(a);
     URL.revokeObjectURL(a.href);
 });
+// clang-format on
 
+// clang-format off
 EM_JS(void, photon_download_png, (const char* name, int w, int h, const uint8_t* rgba), {
     var width = w | 0;
     var height = h | 0;
@@ -775,7 +538,9 @@ EM_JS(void, photon_download_png, (const char* name, int w, int h, const uint8_t*
         setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
     }, "image/png");
 });
+// clang-format on
 
+// clang-format off
 EM_JS(void, photon_pick_json, (), {
     var input = document.createElement("input");
     input.type = "file";
@@ -799,6 +564,7 @@ EM_JS(void, photon_pick_json, (), {
     };
     input.click();
 });
+// clang-format on
 #else
 extern "C" {
 char* photon_ls_get(const char* key);
@@ -874,36 +640,12 @@ void flushPlotImageExport() {
     photon_download_png(gPlotPng.name.c_str(), pw, ph, rgba.data());
 }
 
-std::string serializeCustomViews(const CustomViewDocument& doc) {
-    json::Array panels;
-    for (const CustomView& view : doc.views) {
-        panels.push_back(viewToJson(view));
-    }
-    json::Object root;
-    root.emplace("$schema", json::Value("../docs/config/photon-view.schema.json"));
-    root.emplace("schemaVersion", json::Value(1));
-    root.emplace("id", json::Value(doc.id.empty() ? "custom-views" : doc.id));
-    root.emplace("name", json::Value(doc.name.empty() ? "Custom Views" : doc.name));
-    root.emplace("activePanel", json::Value(doc.active));
-    root.emplace("panels", json::Value(std::move(panels)));
-    return json::stringify(json::Value(std::move(root)));
-}
-
 bool isLatGSource(const ViewSignal& src) {
     return src.signalName == "Accel_Y" || src.label == "Lat G";
 }
 
 bool isLongGSource(const ViewSignal& src) {
     return src.signalName == "Accel_X" || src.label == "Long G";
-}
-
-void migrateGgAxes(ViewCell& cell) {
-    if (cell.kind != ViewCellKind::Scatter || cell.sources.size() < 2) {
-        return;
-    }
-    if (isLatGSource(cell.sources[0]) && isLongGSource(cell.sources[1])) {
-        std::swap(cell.sources[0], cell.sources[1]);
-    }
 }
 
 void applyGgImuSources(ViewCell& cell, const GgImu& imu) {
@@ -941,65 +683,9 @@ bool cellLooksLikeGgImu(const ViewCell& cell) {
            isLatGSource(cell.sources[1]);
 }
 
-bool parseCustomViews(std::string_view text, CustomViewDocument* out, std::string* error) {
-    json::ParseError perr;
-    const std::optional<json::Value> parsed = json::parse(text, &perr);
-    if (!parsed) {
-        if (error != nullptr) {
-            *error = perr.message;
-        }
-        return false;
-    }
-    const json::Value& root = *parsed;
-    if (!root.isObject()) {
-        if (error != nullptr) {
-            *error = "view JSON must be an object";
-        }
-        return false;
-    }
-    const int version = static_cast<int>(root["schemaVersion"].asInt(1));
-    if (version != 1) {
-        if (error != nullptr) {
-            *error = "unsupported schemaVersion; expected 1";
-        }
-        return false;
-    }
-    CustomViewDocument doc;
-    doc.schemaVersion = 1;
-    doc.id = root["id"].asString("custom-views");
-    doc.name = root["name"].asString("Custom Views");
-    int nextCell = 1;
-    if (root["panels"].isArray() && !root["panels"].asArray().empty()) {
-        for (const json::Value& panel : root["panels"].asArray()) {
-            if (doc.views.size() >= static_cast<std::size_t>(kMaxViews)) {
-                break;
-            }
-            if (!panel.isObject()) {
-                continue;
-            }
-            doc.views.push_back(parsePanel(panel, &nextCell));
-        }
-    } else {
-        doc.views.push_back(parsePanel(root, &nextCell));
-    }
-    if (doc.views.empty()) {
-        if (error != nullptr) {
-            *error = "no views in document";
-        }
-        return false;
-    }
-    doc.active = clampi(static_cast<int>(root["activePanel"].asInt(0)), 0,
-                        static_cast<int>(doc.views.size()) - 1);
-    for (CustomView& view : doc.views) {
-        for (ViewCell& cell : view.cells) {
-            migrateGgAxes(cell);
-        }
-    }
-    *out = std::move(doc);
-    return true;
+CustomView& CustomViews::active() {
+    return doc_.views[static_cast<std::size_t>(doc_.active)];
 }
-
-CustomView& CustomViews::active() { return doc_.views[static_cast<std::size_t>(doc_.active)]; }
 
 const CustomView& CustomViews::active() const {
     return doc_.views[static_cast<std::size_t>(doc_.active)];
@@ -1010,6 +696,7 @@ void CustomViews::pushLayoutUndo() {
         undo_ = {};
         return;
     }
+    grid().clearUndo();
     undo_.have = true;
     undo_.viewIndex = doc_.active;
     undo_.cells = active().cells;
@@ -1018,8 +705,14 @@ void CustomViews::pushLayoutUndo() {
 }
 
 void CustomViews::undoLastLayout() {
-    if (!undo_.have || undo_.viewIndex < 0 ||
-        undo_.viewIndex >= static_cast<int>(doc_.views.size())) {
+    std::vector<GridPanel> panels;
+    for (auto& cell : active().cells)
+        panels.push_back({cell.id, cell.title, &cell.rect, {}, false, false, cell.kind == ViewCellKind::Value});
+    if (grid().undo(panels)) {
+        markDirty();
+        return;
+    }
+    if (!undo_.have || undo_.viewIndex < 0 || undo_.viewIndex >= static_cast<int>(doc_.views.size())) {
         undo_ = {};
         status_ = "Nothing to undo";
         return;
@@ -1068,7 +761,7 @@ bool appendMissingPitPanels(CustomView& view) {
         if (viewHasCell(view, id)) {
             return;
         }
-        view.cells.push_back(lineCell(id, title, nextSlot(view, 6, 2),
+        view.cells.push_back(lineCell(id, title, nextSlot(view, kDefaultCellW, kDefaultCellH),
                                       namedSource(message, signal, label), window));
         changed = true;
     };
@@ -1081,18 +774,7 @@ bool CustomViews::migrateView(CustomView& view) {
     for (ViewCell& cell : view.cells) {
         migrateGgAxes(cell);
     }
-    const int old = std::max(1, view.columns);
-    if (old != kGridCols) {
-        for (ViewCell& cell : view.cells) {
-            cell.rect.x = cell.rect.x * kGridCols / old;
-            cell.rect.w = std::max(1, cell.rect.w * kGridCols / old);
-            if (cell.rect.x + cell.rect.w > kGridCols) {
-                cell.rect.w = std::max(1, kGridCols - cell.rect.x);
-            }
-        }
-    }
-    view.columns = kGridCols;
-    view.rowHeight = kGridRowH;
+    migrateGridUnits(view);
     return appendMissingPitPanels(view);
 }
 
@@ -1125,7 +807,7 @@ void CustomViews::assignSignal(const ctrl::CatalogSignal& sig) {
     const int limit = cell->kind == ViewCellKind::Scatter ? 2 : kMaxSources;
     if (static_cast<int>(cell->sources.size()) >= limit) {
         status_ = cell->kind == ViewCellKind::Scatter ? "G-G takes two signals (X then Y)"
-                                                     : "Cell is at the 16-signal limit";
+                                                      : "Cell is at the 16-signal limit";
         return;
     }
     ViewSignal src;
@@ -1140,72 +822,12 @@ void CustomViews::assignSignal(const ctrl::CatalogSignal& sig) {
     markDirty();
 }
 
-void CustomViews::updateDrag(ImVec2 origin, float unitW, float unitH) {
-    if (active().locked) {
-        drag_ = DragKind::None;
-        dragIndex_ = -1;
-        dragDirty_ = false;
-        if (dragUndoPushed_) {
-            undo_ = dragUndoPrev_;
-            dragUndoPushed_ = false;
-            dragUndoPrev_ = {};
-        }
-        return;
-    }
-    if (drag_ == DragKind::None || dragIndex_ < 0 ||
-        dragIndex_ >= static_cast<int>(active().cells.size())) {
-        return;
-    }
-    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        drag_ = DragKind::None;
-        dragIndex_ = -1;
-        if (dragDirty_) {
-            markDirty();
-            dragDirty_ = false;
-        } else if (dragUndoPushed_) {
-            undo_ = dragUndoPrev_;
-        }
-        dragUndoPushed_ = false;
-        dragUndoPrev_ = {};
-        return;
-    }
-    const ImVec2 mouse = ImGui::GetIO().MousePos;
-    const int dx = static_cast<int>(std::floor((mouse.x - dragMouse0_.x) / std::max(1.0f, unitW)));
-    const int dy = static_cast<int>(std::floor((mouse.y - dragMouse0_.y) / std::max(1.0f, unitH)));
-    ViewRect next = dragStart_;
-    if (drag_ == DragKind::Move) {
-        next.x = dragStart_.x + dx;
-        next.y = dragStart_.y + dy;
-        next.x = std::max(0, next.x);
-        next.y = std::max(0, next.y);
-        if (next.x + next.w > kGridCols) {
-            next.x = kGridCols - next.w;
-        }
-    } else {
-        next.w = std::max(1, dragStart_.w + dx);
-        next.h = std::max(1, dragStart_.h + dy);
-        if (next.x + next.w > kGridCols) {
-            next.w = kGridCols - next.x;
-        }
-    }
-    (void)origin;
-    CustomView& view = active();
-    if (!occupied(view, next.x, next.y, next.w, next.h, dragIndex_)) {
-        ViewCell& cell = view.cells[static_cast<std::size_t>(dragIndex_)];
-        if (cell.rect.x != next.x || cell.rect.y != next.y || cell.rect.w != next.w ||
-            cell.rect.h != next.h) {
-            cell.rect = next;
-            dragDirty_ = true;
-        }
-    }
-}
-
 CustomView CustomViews::makePitVitalsView() const {
     CustomView view;
     view.id = "view-pit-vitals";
     view.name = "Pit vitals";
-    view.columns = kGridCols;
-    view.rowHeight = kGridRowH;
+    view.columns = 12;
+    view.rowHeight = 160.0f;
     view.gap = theme::kGridGap;
     view.cells.push_back(lineCell("plot-pack-v", "Pack V", ViewRect{0, 0, 6, 2},
                                   namedSource("BPS_Status", "Main_Battery_Voltage", "Pack V"), 300.0f));
@@ -1221,8 +843,8 @@ CustomView CustomViews::makePitVitalsView() const {
                                   namedSource("BPS_Status", "Main_Battery_Avg_Temperature", "Pack T"),
                                   300.0f));
     view.cells.push_back(lineCell("plot-throttle", "Throttle", ViewRect{6, 4, 6, 2},
-                                  namedSource("Pedal_Status", "AccelPedal_Main_Pos", "Throttle"),
-                                  300.0f));
+                                  namedSource("Pedal_Status", "AccelPedal_Main_Pos", "Throttle"), 300.0f));
+    migrateGridUnits(view);
     return view;
 }
 
@@ -1273,10 +895,10 @@ void CustomViews::ensureLoaded() {
     if (raw != nullptr) {
         std::string err;
         if (applyJson(raw, &err)) {
-            const bool emptyStarter = doc_.views.size() == 1 && doc_.views[0].cells.size() == 1 &&
-                                      doc_.views[0].cells[0].sources.empty() &&
-                                      (doc_.views[0].cells[0].title == "Plot" ||
-                                       doc_.views[0].cells[0].title.empty());
+            const bool emptyStarter =
+                doc_.views.size() == 1 && doc_.views[0].cells.size() == 1 &&
+                doc_.views[0].cells[0].sources.empty() &&
+                (doc_.views[0].cells[0].title == "Plot" || doc_.views[0].cells[0].title.empty());
             if (emptyStarter) {
                 doc_.views.clear();
                 ensureDefault();
@@ -1302,11 +924,17 @@ void CustomViews::ensureLoaded() {
 }
 
 void CustomViews::markDirty() {
+    if (grid().editing()) {
+        dirty_ = true;
+        return;
+    }
     save();
     dirty_ = false;
 }
 
-void CustomViews::touchDirty() { dirty_ = true; }
+void CustomViews::touchDirty() {
+    dirty_ = true;
+}
 
 bool CustomViews::anyScrubHold() const {
     if (doc_.views.empty()) {
@@ -1321,7 +949,7 @@ bool CustomViews::anyScrubHold() const {
 }
 
 void CustomViews::flushDirty() {
-    if (!dirty_) {
+    if (!dirty_ || grid().editing() || plotPan_) {
         return;
     }
     const ImGuiIO& io = ImGui::GetIO();
@@ -1342,7 +970,9 @@ void CustomViews::exportFile() const {
     photon_download_text("custom.photon-view.json", json.c_str());
 }
 
-void CustomViews::requestImport() { photon_pick_json(); }
+void CustomViews::requestImport() {
+    photon_pick_json();
+}
 
 void CustomViews::pollImport() {
     if (!gHaveImport) {
@@ -1365,10 +995,10 @@ bool CustomViews::applyJson(std::string_view text, std::string* error) {
         return false;
     }
     undo_ = {};
+    grids_.clear();
     doc_ = std::move(next);
-    selectedCell_ = doc_.views.empty() || doc_.views[static_cast<std::size_t>(doc_.active)].cells.empty()
-                        ? -1
-                        : 0;
+    selectedCell_ =
+        doc_.views.empty() || doc_.views[static_cast<std::size_t>(doc_.active)].cells.empty() ? -1 : 0;
     nextView_ = static_cast<int>(doc_.views.size()) + 1;
     nextCell_ = 1;
     for (const CustomView& view : doc_.views) {
@@ -1578,8 +1208,7 @@ void CustomViews::tickPlotExport() {
     }
 }
 
-bool representativeLineAxis(const CustomView& view, double cursorMs, double& lo, double& hi,
-                            bool& absolute) {
+bool representativeLineAxis(const CustomView& view, double cursorMs, double& lo, double& hi, bool& absolute) {
     for (const ViewCell& cell : view.cells) {
         if (!sharesTimeAxis(cell.kind)) {
             continue;
@@ -1618,8 +1247,7 @@ float sharedLineWindowSec(const CustomView& view) {
 
 bool anyLineTimeHold(const CustomView& view) {
     for (const ViewCell& cell : view.cells) {
-        if (sharesTimeAxis(cell.kind) && (cell.freeze || cell.scrubHold) &&
-            cell.viewMaxMs > cell.viewMinMs) {
+        if (sharesTimeAxis(cell.kind) && (cell.freeze || cell.scrubHold) && cell.viewMaxMs > cell.viewMinMs) {
             return true;
         }
     }
@@ -1702,6 +1330,8 @@ void releaseSharedValueZoom(CustomView& view) {
     for (ViewCell& cell : view.cells) {
         if (cell.kind == ViewCellKind::Line) {
             cell.yUser = false;
+            cell.yUserRightLo = 0.0;
+            cell.yUserRightHi = 0.0;
         }
     }
 }
@@ -1736,6 +1366,13 @@ void scaleSharedValue(CustomView& view, int hovered, double anchor, bool useAnch
         cell.yUser = true;
         cell.yUserLo = lo;
         cell.yUserHi = hi;
+        if (cellUsesDualY(cell)) {
+            double rightLo = cell.yUserRightHi > cell.yUserRightLo ? cell.yUserRightLo : cell.yFitRightLo;
+            double rightHi = cell.yUserRightHi > cell.yUserRightLo ? cell.yUserRightHi : cell.yFitRightHi;
+            zoomValueWindowAround((rightLo + rightHi) * 0.5, rightLo, rightHi, factor);
+            cell.yUserRightLo = rightLo;
+            cell.yUserRightHi = rightHi;
+        }
     }
 }
 
@@ -1772,17 +1409,12 @@ void drawHeaderStats(ImDrawList* draw, ImVec2 headerMin, float headerRight, floa
 }
 
 void CustomViews::drawToolbar(UiContext& ui) {
-    CustomView& view = active();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(theme::kGridGap, 0.0f));
-    bool havePitVitals = false;
     for (int i = 0; i < static_cast<int>(doc_.views.size()); ++i) {
         const CustomView& tab = doc_.views[static_cast<std::size_t>(i)];
-        if (tab.id == "view-pit-vitals") {
-            havePitVitals = true;
-        }
-        if (i > 0) {
+        if (i > 0 && ImGui::GetItemRectMax().x + ImGui::CalcTextSize(tab.name.c_str()).x + 40 <
+                         ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x)
             ImGui::SameLine();
-        }
         const char* tabName = tab.name.empty() ? "View" : tab.name.c_str();
         char tabId[96];
         std::snprintf(tabId, sizeof(tabId), "%s/%d", tab.id.empty() ? "view" : tab.id.c_str(), i);
@@ -1792,196 +1424,37 @@ void CustomViews::drawToolbar(UiContext& ui) {
             markDirty();
         }
     }
-    ImGui::SameLine();
-    if (shellButton("+ View", false, "add-view")) {
-        addView();
-    }
-    if (!havePitVitals) {
-        ImGui::SameLine();
-        if (shellButton("Pit vitals", false, "add-pit-vitals")) {
-            addPitVitalsView();
-        }
-    }
-    ImGui::SameLine();
+    if (!doc_.views.empty() && ImGui::GetItemRectMax().x + 100 <
+        ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x) ImGui::SameLine();
     if (shellButton("Add signal", false, "add-signal")) {
+        if (targetCell() == nullptr) addCell(ViewCellKind::Line);
         openPicker();
     }
     ImGui::SameLine();
-    if (shellButton("Add plot", false, "add-plot")) {
-        addCell(ViewCellKind::Line);
-        openPicker();
-    }
-    ImGui::SameLine();
-    if (shellButton("Histogram", false, "add-hist")) {
-        addCell(ViewCellKind::Histogram);
-        openPicker();
-    }
-    ImGui::SameLine();
-    if (shellButton("Antenna", false, "add-antenna")) {
-        addCell(ViewCellKind::Line);
-        ViewCell& added = active().cells.back();
-        added.title = "Antenna";
-        ViewSignal antenna;
-        antenna.signalName = "__antenna__";
-        antenna.label = "Antenna";
-        added.sources.push_back(std::move(antenna));
-        status_ = antennaCanNote();
-    }
-    ImGui::SameLine();
-    if (shellButton("Add value", false, "add-value")) {
-        addCell(ViewCellKind::Value);
-        openPicker();
-    }
-    ImGui::SameLine();
-    if (shellButton("...", false, "view-more")) {
-        ImGui::OpenPopup("##view-more");
-    }
-    ImGui::SameLine();
-    if (shellButton(view.locked ? "Unlock" : "Lock", view.locked, "layout-lock")) {
-        view.locked = !view.locked;
-        drag_ = DragKind::None;
-        dragIndex_ = -1;
-        dragDirty_ = false;
+    const float resetSize = ImGui::GetItemRectSize().y;
+    const bool reset = ImGui::Button("##reset-view", ImVec2(resetSize, resetSize));
+    const ImVec2 resetMin = ImGui::GetItemRectMin();
+    const ImVec2 center(resetMin.x + resetSize * 0.5f, resetMin.y + resetSize * 0.5f);
+    auto* draw = ImGui::GetWindowDrawList();
+    const float radius = resetSize * 0.23f;
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    draw->PathArcTo(center, radius, 0.3f, 5.5f, 20);
+    draw->PathStroke(color, 0, 1.5f);
+    const ImVec2 tip(center.x + radius * std::cos(5.5f), center.y + radius * std::sin(5.5f));
+    draw->AddTriangleFilled(ImVec2(tip.x + 3, tip.y + 4), ImVec2(tip.x - 4, tip.y + 2),
+                            ImVec2(tip.x + 2, tip.y - 4), color);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reset view");
+    if (reset) {
+        setSharedWindowSec(active(), ViewCell{}.timeWindowSec);
+        releaseSharedValueZoom(active());
+        for (auto& cell : active().cells) cell.yLocked = false;
+        ui.arena.setPreviewCursor(0, false);
+        plotPan_ = false;
+        plotPanCell_ = -1;
         markDirty();
-        status_ = view.locked ? "Layout locked" : "Layout unlocked";
-    }
-    if (undo_.have) {
-        ImGui::SameLine();
-        if (shellButton("Undo", false, "layout-undo")) {
-            undoLastLayout();
-        }
-    }
-    const float sharedWindow = sharedLineWindowSec(view);
-    const bool haveLine = sharedWindow != 0.0f;
-    if (haveLine) {
-        ImGui::SameLine();
-        if (shellButton("-", false, "win-down")) {
-            const double cursorT = static_cast<double>(ui.arena.effectiveCursorMs());
-            double lo = 0.0;
-            double hi = 0.0;
-            bool absolute = false;
-            if (representativeLineAxis(view, cursorT, lo, hi, absolute)) {
-                const double anchor = clampToPlotAxis(plotZoomAnchorMs(cursorT, lo, hi), lo, hi);
-                scaleSharedWindow(view, anchor, lo, hi, 0.5, true);
-                markDirty();
-            }
-        }
-        ImGui::SameLine();
-        char previewBuf[32] = "Range";
-        const char* preview = previewBuf;
-        if (anyLineTimeHold(view)) {
-            preview = "Zoomed";
-        } else if (sharedWindow < 0.0f) {
-            preview = "Mixed";
-        } else {
-            const int preset = matchPlotTimePreset(sharedWindow);
-            if (preset >= 0) {
-                preview = kPlotTimePresets[preset].label;
-            } else {
-                formatPlotWindowLabel(sharedWindow, previewBuf, static_cast<int>(sizeof(previewBuf)));
-            }
-        }
-        ImGui::SetNextItemWidth(84.0f);
-        if (ImGui::BeginCombo("##range-preset", preview)) {
-            const int n = static_cast<int>(sizeof(kPlotTimePresets) / sizeof(kPlotTimePresets[0]));
-            for (int i = 0; i < n; ++i) {
-                const bool selected = preview == kPlotTimePresets[i].label;
-                if (ImGui::Selectable(kPlotTimePresets[i].label, selected)) {
-                    setSharedWindowSec(view, kPlotTimePresets[i].sec);
-                    markDirty();
-                }
-            }
-            ImGui::EndCombo();
-        }
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Time range shared by every line plot and histogram.\n"
-                              "Click a plot to move this window there. Drag slides it.\n"
-                              "Wheel zooms time. Alt-wheel zooms every value axis.\n"
-                              "Double-click a plot to follow live again.");
-        }
-        ImGui::SameLine();
-        if (shellButton("+", false, "win-up")) {
-            const double cursorT = static_cast<double>(ui.arena.effectiveCursorMs());
-            double lo = 0.0;
-            double hi = 0.0;
-            bool absolute = false;
-            if (representativeLineAxis(view, cursorT, lo, hi, absolute)) {
-                const double anchor = clampToPlotAxis(plotZoomAnchorMs(cursorT, lo, hi), lo, hi);
-                scaleSharedWindow(view, anchor, lo, hi, 2.0, true);
-                markDirty();
-            }
-        }
-        ImGui::SameLine();
-        if (shellButton("Y-", false, "y-zoom-in")) {
-            scaleSharedValue(view, -1, 0.0, false, 0.5);
-            markDirty();
-        }
-        ImGui::SameLine();
-        if (shellButton("Y+", false, "y-zoom-out")) {
-            scaleSharedValue(view, -1, 0.0, false, 2.0);
-            markDirty();
-        }
-        if (anyLineValueZoom(view)) {
-            ImGui::SameLine();
-            if (shellButton("Y auto", false, "y-auto")) {
-                releaseSharedValueZoom(view);
-                markDirty();
-            }
-        }
-        if (anyLineTimeHold(view)) {
-            ImGui::SameLine();
-            if (shellButton("Follow", false, "follow-live")) {
-                releaseSharedTimeHold(view);
-                ui.arena.setPreviewCursor(0, false);
-                markDirty();
-            }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Follow the live edge again.");
-            }
-        }
     }
     ImGui::PopStyleVar();
     ImGui::Dummy(ImVec2(0.0f, 6.0f));
-    if (ImGui::BeginPopup("##view-more")) {
-        if (ImGui::MenuItem("Add G-G")) {
-            addGgCell();
-        }
-        if (ImGui::MenuItem("Rename")) {
-            std::snprintf(renameBuf_, sizeof(renameBuf_), "%s", view.name.c_str());
-            renameOpen_ = true;
-        }
-        if (ImGui::MenuItem("Delete view")) {
-            deleteActiveView();
-        }
-        ImGui::Separator();
-        if (ImGui::MenuItem(view.locked ? "Unlock layout" : "Lock layout")) {
-            view.locked = !view.locked;
-            drag_ = DragKind::None;
-            dragIndex_ = -1;
-            dragDirty_ = false;
-            markDirty();
-        }
-        if (ImGui::MenuItem("Undo last layout", "Ctrl+Z", false, undo_.have)) {
-            undoLastLayout();
-        }
-        if (ImGui::MenuItem("Follow live range", nullptr, false, anyLineTimeHold(view))) {
-            releaseSharedTimeHold(view);
-            ui.arena.setPreviewCursor(0, false);
-            markDirty();
-        }
-        ImGui::Separator();
-        if (ImGui::MenuItem("Export plot PNG")) {
-            requestPlotPng();
-        }
-        if (ImGui::MenuItem("Export")) {
-            exportFile();
-            status_ = "Exported custom.photon-view.json";
-        }
-        if (ImGui::MenuItem("Import")) {
-            requestImport();
-        }
-        ImGui::EndPopup();
-    }
 
     if (renameOpen_) {
         ImGui::SetNextWindowSize(ImVec2(320.0f, 0.0f), ImGuiCond_Appearing);
@@ -2001,7 +1474,7 @@ void CustomViews::drawToolbar(UiContext& ui) {
         }
         ImGui::End();
     }
-    if (!status_.empty()) {
+    if (!status_.empty() && status_.find("Loaded views") != 0 && status_.find("Saved views") != 0) {
         ImGui::TextColored(theme::mutedFg(), "%s", status_.c_str());
     }
 }
@@ -2055,11 +1528,6 @@ void CustomViews::drawPicker(UiContext& ui) {
             markDirty();
         }
         ImGui::SameLine();
-        if (ImGui::RadioButton("Value", cell->kind == ViewCellKind::Value)) {
-            cell->kind = ViewCellKind::Value;
-            markDirty();
-        }
-        ImGui::SameLine();
         if (ImGui::RadioButton("G-G", cell->kind == ViewCellKind::Scatter)) {
             cell->kind = ViewCellKind::Scatter;
             markDirty();
@@ -2074,7 +1542,8 @@ void CustomViews::drawPicker(UiContext& ui) {
                 markDirty();
             }
         }
-        if (ImGui::SliderFloat("Window", &cell->timeWindowSec, kPlotWindowMinSec, kPlotWindowMaxSec, "%.0f s")) {
+        if (ImGui::SliderFloat("Window", &cell->timeWindowSec, kPlotWindowMinSec, kPlotWindowMaxSec,
+                               "%.0f s")) {
             setSharedWindowSec(active(), cell->timeWindowSec);
             markDirty();
         }
@@ -2095,7 +1564,7 @@ void CustomViews::drawPicker(UiContext& ui) {
             }
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip(
-                    "Fit Y to the visible window. Uncheck to drag the axis.\n"
+                    "Fit Y to the visible window. Drag up/down to pan values.\n"
                     "Double-click the plot to restore Auto Y and follow live.");
             }
         }
@@ -2114,7 +1583,7 @@ void CustomViews::drawPicker(UiContext& ui) {
         theme::popSmallFont();
         theme::pushSmallFont();
         ImGui::TextColored(theme::mutedFg(), "Shift-drag on a line plot to pick A→B.");
-        ImGui::TextColored(theme::mutedFg(), "Ctrl-drag zooms every line plot.");
+        ImGui::TextColored(theme::mutedFg(), "Drag left/right to pan time; up/down to pan values.");
         if (cell->rangeActive) {
             ImGui::Text("Range  %.0f → %.0f ms", cell->rangeA, cell->rangeB);
             if (ImGui::SmallButton("Clear range")) {
@@ -2132,8 +1601,8 @@ void CustomViews::drawPicker(UiContext& ui) {
             ImVec4 col = seriesColor(src, static_cast<std::size_t>(i));
             float rgba[4] = {col.x, col.y, col.z, col.w};
             if (ImGui::ColorEdit4("##c", rgba,
-                                 ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel |
-                                     ImGuiColorEditFlags_AlphaBar)) {
+                                  ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel |
+                                      ImGuiColorEditFlags_AlphaBar)) {
                 src.color = formatHexColor(ImVec4(rgba[0], rgba[1], rgba[2], rgba[3]));
                 markDirty();
             }
@@ -2154,8 +1623,7 @@ void CustomViews::drawPicker(UiContext& ui) {
                     markDirty();
                 }
                 if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip(cell->kind == ViewCellKind::Scatter ? "Marker size"
-                                                                         : "Line width");
+                    ImGui::SetTooltip(cell->kind == ViewCellKind::Scatter ? "Marker size" : "Line width");
                 }
             }
             ImGui::SameLine();
@@ -2260,7 +1728,8 @@ void CustomViews::drawPicker(UiContext& ui) {
 void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index) {
     const bool selected = index == selectedCell_;
     ImGui::PushID(index);
-    ImGui::PushStyleColor(ImGuiCol_Border, selected ? theme::primary() : theme::withAlpha(theme::border(), 0.55f));
+    ImGui::PushStyleColor(ImGuiCol_Border,
+                          selected ? theme::primary() : theme::withAlpha(theme::border(), 0.55f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 4.0f));
     ImGui::BeginChild("cell", size, ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -2275,18 +1744,12 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
         openPicker();
     }
     const float imuComboW = cellLooksLikeGgImu(cell) ? 96.0f : 0.0f;
-    ImGui::InvisibleButton(
-        "##move", ImVec2(std::max(8.0f, size.x - kResizeHandle - 8.0f - imuComboW), kCellHeaderH));
-    if (!active().locked && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&
-        drag_ == DragKind::None) {
-        dragUndoPrev_ = undo_;
-        pushLayoutUndo();
-        dragUndoPushed_ = true;
-        drag_ = DragKind::Move;
-        dragIndex_ = index;
-        dragStart_ = cell.rect;
-        dragMouse0_ = ImGui::GetIO().MousePos;
-    }
+    ImGui::InvisibleButton("##move",
+                           ImVec2(std::max(8.0f, size.x - kResizeHandle - 8.0f - imuComboW), kCellHeaderH));
+    if (!active().locked && ImGui::IsItemActivated())
+        grid().beginGesture(cell.id, false);
+    if (!active().locked && ImGui::IsItemHovered())
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
     ImDrawList* draw = ImGui::GetWindowDrawList();
     std::string title = cell.title.empty() ? cell.id : cell.title;
     if (export_.active && export_.cell == index && !export_.date.empty()) {
@@ -2300,8 +1763,8 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
     theme::popSmallFont();
     if (imuComboW > 0.0f) {
         const float comboH = ImGui::GetFrameHeight();
-        ImGui::SetCursorScreenPos(ImVec2(headerMin.x + size.x - imuComboW - 8.0f,
-                                         headerMin.y + (kCellHeaderH - comboH) * 0.5f));
+        ImGui::SetCursorScreenPos(
+            ImVec2(headerMin.x + size.x - imuComboW - 8.0f, headerMin.y + (kCellHeaderH - comboH) * 0.5f));
         ImGui::PushID(index);
         int imuIndex = ggImuIndexForCell(cell);
         if (drawGgImuCombo("##cell-gg-imu", &imuIndex, imuComboW)) {
@@ -2389,8 +1852,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
         }
         mergeGgPeaks(&heldPeaks, windowPeaks);
         const ImPlotFlags plotFlags =
-            (cell.legend ? ImPlotFlags_None : ImPlotFlags_NoLegend) | ImPlotFlags_Equal |
-            ImPlotFlags_NoMenus;
+            (cell.legend ? ImPlotFlags_None : ImPlotFlags_NoLegend) | ImPlotFlags_Equal | ImPlotFlags_NoMenus;
         const bool autoY = !cell.yLocked;
         theme::pushPlotFont();
         if (ImPlot::BeginPlot("##gg", ImGui::GetContentRegionAvail(), plotFlags)) {
@@ -2410,8 +1872,8 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             if (xHidden || yHidden) {
                 ImPlot::PlotText("hidden", 0.0, 0.0);
             } else if (!cloudX.empty()) {
-                const ImVec4 col = cell.sources.empty() ? theme::plotSeries(0)
-                                                        : seriesColor(cell.sources[0], 0);
+                const ImVec4 col =
+                    cell.sources.empty() ? theme::plotSeries(0) : seriesColor(cell.sources[0], 0);
                 const float marker = cell.sources.empty() ? 3.5f : scatterMarkerSize(cell.sources[0]);
                 ImPlot::SetNextLineStyle(IMPLOT_AUTO_COL, 0.0f);
                 ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, marker, col, 0.0f, col);
@@ -2466,13 +1928,13 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             if (src.hidden || src.id == 0) {
                 continue;
             }
-            PlotArrays hist = ui.arena.tiles().gatherPlot(
-                src.id, static_cast<std::uint64_t>(std::max(0.0, xmin)),
-                static_cast<std::uint64_t>(std::max(xmin, xmax)), maxPts);
+            PlotArrays hist =
+                ui.arena.tiles().gatherPlot(src.id, static_cast<std::uint64_t>(std::max(0.0, xmin)),
+                                            static_cast<std::uint64_t>(std::max(xmin, xmax)), maxPts);
             if (const SignalRing* ring = ui.arena.ring(src.id); ring != nullptr && ring->count > 0) {
                 ui.arena.tiles().stitchRing(hist, ring->t, ring->v, ring->count, ring->cap, ring->write,
-                                           static_cast<std::uint64_t>(std::max(0.0, xmin)),
-                                           static_cast<std::uint64_t>(std::max(xmin, xmax)), src.id);
+                                            static_cast<std::uint64_t>(std::max(0.0, xmin)),
+                                            static_cast<std::uint64_t>(std::max(xmin, xmax)), src.id);
             }
             values.insert(values.end(), hist.y.begin(), hist.y.end());
         }
@@ -2563,16 +2025,18 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             }
         }
         const auto maxPts = static_cast<std::uint32_t>(std::max(32.0f, ImGui::GetContentRegionAvail().x));
-        const bool shiftRangeStarting = ImGui::GetIO().KeyShift && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+        const bool shiftRangeStarting =
+            ImGui::GetIO().KeyShift && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
         const bool pointerActive =
             ImGui::IsMouseDragging(ImGuiMouseButton_Left) || cell.rangeDragging || shiftRangeStarting;
+        // Live plots fetch tiles too: the live ring covers only the last seconds.
         if (!histIds.empty() && unixMsLooksLikeWall(winFrom) && unixMsLooksLikeWall(winTo)) {
-            if (pointerActive && !plotScrubbing_) {
-                ui.arena.tiles().cancelLeaving(ui.client, winFrom, winTo);
-            } else {
+            if (!pointerActive || plotScrubbing_ || requestPanHistory_)
                 ui.arena.tiles().requestWindow(ui.client, histIds, winFrom, winTo, maxPts, false);
+            else
+                ui.arena.tiles().cancelLeaving(ui.client, winFrom, winTo);
+            if (!pointerActive)
                 ui.arena.tiles().requestCursorWindow(ui.client, histIds, ui.arena.effectiveCursorMs());
-            }
         }
 
         struct LineSeriesDraw {
@@ -2591,13 +2055,14 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                 row.ring = ui.arena.ring(src.id);
                 if (!ui.arena.catalogPinned() && row.ring != nullptr && row.ring->count > 0) {
                     ui.arena.tiles().stitchRing(row.hist, row.ring->t, row.ring->v, row.ring->count,
-                                               row.ring->cap, row.ring->write, winFrom, winTo, src.id);
+                                                row.ring->cap, row.ring->write, winFrom, winTo, src.id);
                     capPlotArrays(row.hist, maxPts);
                 }
             }
             if (!src.hidden) {
                 const bool right = cell.dualY && src.yAxis == 2;
-                extendYFromLine(row.hist.y, right ? ymin2 : ymin, right ? ymax2 : ymax, right ? haveY2 : haveY);
+                extendYFromLine(row.hist.y, right ? ymin2 : ymin, right ? ymax2 : ymax,
+                                right ? haveY2 : haveY);
             }
             series.push_back(std::move(row));
         }
@@ -2608,6 +2073,22 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
         }
         if (haveY2) {
             padPlotAxis(ymin2, ymax2);
+            cell.yFitRightLo = ymin2;
+            cell.yFitRightHi = ymax2;
+        }
+        if (plotPan_ && index < static_cast<int>(panY1_.size())) {
+            if (haveY) panY1_[index].include(ymin, ymax);
+            if (haveY2) panY2_[index].include(ymin2, ymax2);
+            if (panY1_[index].have) {
+                ymin = panY1_[index].lo;
+                ymax = panY1_[index].hi;
+                haveY = true;
+            }
+            if (panY2_[index].have) {
+                ymin2 = panY2_[index].lo;
+                ymax2 = panY2_[index].hi;
+                haveY2 = true;
+            }
         }
 
         const bool autoY = !cell.yLocked && !cell.yUser;
@@ -2645,13 +2126,14 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             const bool label1 = !mix1 && !axisUnit1.empty();
             const bool label2 = !mix2 && !axisUnit2.empty();
             ImPlot::SetupAxes("t", label1 ? axisUnit1.c_str() : "", plotTimeAxisFlags(),
-                              plotValueAxisFlags(autoY, !label1));
+                              plotValueAxisFlags(true, !label1));
             if (cell.legend) {
                 ImPlot::SetupLegend(ImPlotLocation_NorthWest, ImPlotLegendFlags_None);
             }
             if (dualY) {
-                ImPlot::SetupAxis(ImAxis_Y2, label2 ? axisUnit2.c_str() : "",
-                                  plotValueAxisFlags(autoY, !label2) | ImPlotAxisFlags_AuxDefault);
+                ImPlot::SetupAxis(
+                    ImAxis_Y2, label2 ? axisUnit2.c_str() : "",
+                    plotValueAxisFlags(true, !label2) | ImPlotAxisFlags_AuxDefault);
             }
             ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotTime);
             auto setX = [](double a, double b) {
@@ -2671,7 +2153,9 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             } else if (haveY && autoY) {
                 ImPlot::SetupAxisLimits(ImAxis_Y1, ymin, ymax, ImPlotCond_Always);
             }
-            if (dualY && haveY2 && autoY) {
+            if (dualY && cell.yUser && cell.yUserRightHi > cell.yUserRightLo) {
+                ImPlot::SetupAxisLimits(ImAxis_Y2, cell.yUserRightLo, cell.yUserRightHi, ImPlotCond_Always);
+            } else if (dualY && haveY2 && autoY) {
                 ImPlot::SetupAxisLimits(ImAxis_Y2, ymin2, ymax2, ImPlotCond_Always);
             }
             // A span not loaded yet is marked, so the plot does not read as empty.
@@ -2707,7 +2191,10 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                 }
                 ImPlot::SetNextLineStyle(col, weight);
                 keepPlotSeriesShown();
-                ImPlot::PlotLine(name.c_str(), row.hist.t.data(), row.hist.y.data(), n);
+                forEachPlotSegment(row.hist.t, row.hist.gaps, [&](std::size_t begin, std::size_t count) {
+                    ImPlot::PlotLine(name.c_str(), row.hist.t.data() + begin, row.hist.y.data() + begin,
+                                     static_cast<int>(count));
+                });
                 {
                     double mn = 0.0;
                     double mx = 0.0;
@@ -2759,8 +2246,8 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                         } else {
                             std::snprintf(hs.text, sizeof(hs.text), "%.4g %s", last, unit.c_str());
                             std::snprintf(hs.tip, sizeof(hs.tip), "min %.4g %s   max %.4g %s   mean %.4g %s",
-                                          mn, unit.c_str(), mx, unit.c_str(), sum / static_cast<double>(count),
-                                          unit.c_str());
+                                          mn, unit.c_str(), mx, unit.c_str(),
+                                          sum / static_cast<double>(count), unit.c_str());
                         }
                         headerStats.push_back(hs);
                     }
@@ -2786,8 +2273,8 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
 
             const bool hovered = ImPlot::IsPlotHovered();
             const bool xAxisHovered = ImPlot::IsAxisHovered(ImAxis_X1);
-            const bool canScrub = (hovered || xAxisHovered) && !ImGui::GetIO().KeyShift &&
-                                  !cell.rangeDragging && !legendHot;
+            const bool canScrub =
+                (hovered || xAxisHovered) && !cell.rangeDragging && !legendHot && !grid().editing();
             auto scrubTo = [&](double t) {
                 t = clampPlotTimeMs(t);
                 const double minBound = tl.minTimeMs != 0 ? static_cast<double>(tl.minTimeMs) : 0.0;
@@ -2816,11 +2303,12 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             if (canScrub) {
                 const double wheelScrub = plotWheelScrubDeltaMs(axisHi - axisLo);
                 if (wheelScrub != 0.0) {
-                    double t = static_cast<double>(ui.arena.displayCursorMs());
-                    if (!std::isfinite(t) || t <= 0.0) {
-                        t = axisHi;
-                    }
-                    scrubTo(t + wheelScrub);
+                    double lo = axisLo, hi = axisHi;
+                    const double min = static_cast<double>(tl.minTimeMs),
+                                 max = static_cast<double>(tl.maxTimeMs);
+                    panTimeWindow(lo, hi, wheelScrub, min, max);
+                    applySharedAbsoluteWindow(active(), lo, hi, false);
+                    touchDirty();
                     ImGui::GetIO().MouseWheel = 0.0f;
                     ImGui::GetIO().MouseWheelH = 0.0f;
                 } else if (plotWheelIsValueZoom()) {
@@ -2846,26 +2334,21 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             }
             const double minBound = tl.minTimeMs != 0 ? static_cast<double>(tl.minTimeMs) : 0.0;
             const double maxBound = tl.maxTimeMs > tl.minTimeMs ? static_cast<double>(tl.maxTimeMs) : 0.0;
-            auto placeWindow = [&](double lo, double hi, double cursorT) {
-                if (!sanitizePlotWindow(lo, hi)) {
-                    return;
-                }
+            auto placeWindow = [&](double lo, double hi, double) {
+                if (!sanitizePlotWindow(lo, hi)) return;
                 applySharedAbsoluteWindow(active(), lo, hi, false);
-                cursorT = clampPlotTimeMs(cursorT);
-                if (maxBound > minBound) {
-                    cursorT = std::min(maxBound, std::max(minBound, cursorT));
-                }
-                const auto ms = static_cast<std::uint64_t>(std::max(0.0, cursorT));
-                ui.arena.setPreviewCursor(ms, true);
+                touchDirty();
             };
             const ImGuiIO& io = ImGui::GetIO();
             bool leftDown = io.MouseDown[ImGuiMouseButton_Left];
 #ifdef __EMSCRIPTEN__
+            // clang-format off
             const int jsLeft = EM_ASM_INT({
                 var b = window.photonPointerButtons;
                 if (typeof b !== 'number' || b < 0) return -1;
                 return (b | 0) & 1;
             });
+            // clang-format on
             if (jsLeft == 0) {
                 leftDown = false;
             }
@@ -2875,22 +2358,37 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             if (!leftDown || io.MouseReleased[ImGuiMouseButton_Left] || doubleClick) {
                 if (plotPan_ && plotPanCell_ == index) {
                     if (!doubleClick && !plotPanMoved_) {
-                        double lo = 0.0;
-                        double hi = 0.0;
-                        centerPlotWindow(plotPanGrabT_, plotPanHi_ - plotPanLo_, lo, hi, minBound, maxBound);
-                        placeWindow(lo, hi, plotPanGrabT_);
+                        const auto ms = static_cast<std::uint64_t>(std::max(
+                            minBound, std::min(maxBound > minBound ? maxBound : plotPanHi_, plotPanGrabT_)));
+                        ui.arena.setPreviewCursor(ms, true);
+                    } else if (!doubleClick)
                         touchDirty();
-                    } else if (!doubleClick) {
-                        touchDirty();
-                    }
                     plotPan_ = false;
                     plotPanCell_ = -1;
                 }
                 plotScrubbing_ = false;
             } else if (canScrub && leftClicked && !io.KeyShift) {
+                panY1_.assign(active().cells.size(), {});
+                panY2_.assign(active().cells.size(), {});
+                for (std::size_t i = 0; i < active().cells.size(); ++i) {
+                    const auto& source = active().cells[i];
+                    panY1_[i].include(source.yFitLo, source.yFitHi);
+                    panY2_[i].include(source.yFitRightLo, source.yFitRightHi);
+                }
                 plotPan_ = true;
                 plotPanCell_ = index;
                 plotPanMoved_ = false;
+                plotPanTimeMoved_ = false;
+                plotPanValueMoved_ = false;
+                plotPanValueAllowed_ = hovered;
+                const auto valueLimits = ImPlot::GetPlotLimits(ImAxis_X1, ImAxis_Y1);
+                plotPanYLo_ = valueLimits.Y.Min;
+                plotPanYHi_ = valueLimits.Y.Max;
+                if (dualY) {
+                    const auto rightLimits = ImPlot::GetPlotLimits(ImAxis_X1, ImAxis_Y2);
+                    plotPanYRightLo_ = rightLimits.Y.Min;
+                    plotPanYRightHi_ = rightLimits.Y.Max;
+                }
                 plotPanLo_ = axisLo;
                 plotPanHi_ = axisHi;
                 if (!(plotPanHi_ > plotPanLo_)) {
@@ -2899,22 +2397,37 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                 }
                 plotPanGrabT_ = clampToPlotAxis(mouseT, plotPanLo_, plotPanHi_);
                 plotPanGrabX_ = mousePx.x;
+                plotPanGrabY_ = mousePx.y;
+                plotPanPlotH_ = std::max(1.0f, plotSz.y);
                 plotPanPlotW_ = std::max(1.0f, plotSz.x);
                 plotScrubbing_ = false;
             }
             if (plotPan_ && plotPanCell_ == index && leftDown && !doubleClick) {
                 const float dx = mousePx.x - plotPanGrabX_;
-                if (std::fabs(dx) > 5.0f) {
-                    plotPanMoved_ = true;
-                }
-                if (plotPanMoved_) {
+                const float dy = mousePx.y - plotPanGrabY_;
+                plotPanTimeMoved_ |= std::fabs(dx) > 5.0f;
+                plotPanValueMoved_ |= plotPanValueAllowed_ && std::fabs(dy) > 5.0f;
+                plotPanMoved_ = plotPanTimeMoved_ || plotPanValueMoved_;
+                if (plotPanTimeMoved_) {
                     const double span = plotPanHi_ - plotPanLo_;
                     const double deltaT =
                         (static_cast<double>(dx) / static_cast<double>(plotPanPlotW_)) * span;
                     double lo = plotPanLo_;
                     double hi = plotPanHi_;
-                    shiftPlotWindow(lo, hi, -deltaT, minBound, maxBound);
+                    panTimeWindow(lo, hi, -deltaT, minBound, maxBound);
                     placeWindow(lo, hi, plotPanGrabT_);
+                }
+                if (plotPanValueMoved_) {
+                    cell.yUserLo = plotPanYLo_;
+                    cell.yUserHi = plotPanYHi_;
+                    panValueWindow(cell.yUserLo, cell.yUserHi, dy, plotPanPlotH_);
+                    cell.yUser = true;
+                    if (dualY) {
+                        cell.yUserRightLo = plotPanYRightLo_;
+                        cell.yUserRightHi = plotPanYRightHi_;
+                        panValueWindow(cell.yUserRightLo, cell.yUserRightHi, dy, plotPanPlotH_);
+                    }
+                    touchDirty();
                 }
             }
             if (plotScrubbing_ && leftDown) {
@@ -2926,19 +2439,17 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             }
             const bool panningHere = plotPan_ && plotPanCell_ == index;
             const double sharedCursor = ui.arena.hasPreviewCursor()
-                                             ? static_cast<double>(ui.arena.previewCursorMs())
-                                             : static_cast<double>(ui.arena.effectiveCursorMs());
-            double playhead = plotScrubbing_ && leftDown
-                                  ? clampToPlotAxis(mouseT, axisLo, axisHi)
-                                  : (panningHere ? plotPanGrabT_
-                                                 : plotPlayheadMs(sharedCursor, axisLo, axisHi));
+                                            ? static_cast<double>(ui.arena.previewCursorMs())
+                                            : static_cast<double>(ui.arena.effectiveCursorMs());
+            double playhead = plotScrubbing_ && leftDown ? clampToPlotAxis(mouseT, axisLo, axisHi)
+                                                         : plotPlayheadMs(sharedCursor, axisLo, axisHi);
             if (!std::isfinite(playhead) || playhead <= 0.0) {
                 playhead = std::isfinite(xmax) && xmax > 0.0 ? xmax : axisHi;
             }
             const bool hoverInspect = sharedHover_ && !plotScrubbing_ && !panningHere;
             const bool showReadout = plotScrubbing_ || hoverInspect || panningHere;
-            const double inspectT = (plotScrubbing_ || panningHere) ? playhead
-                                                                    : (hoverInspect ? sharedHoverMs_ : playhead);
+            const double inspectT =
+                (plotScrubbing_ || panningHere) ? playhead : (hoverInspect ? sharedHoverMs_ : playhead);
             std::vector<PlotCursorHit> hits;
             hits.reserve(series.size());
             for (const LineSeriesDraw& row : series) {
@@ -3069,25 +2580,17 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
         (void)any;
     }
 
-    if (!active().locked) {
+    if (!active().locked && cell.kind != ViewCellKind::Value) {
         const ImVec2 handle(headerMin.x + size.x - kResizeHandle - 4.0f,
                             headerMin.y + size.y - kResizeHandle - 6.0f);
         ImGui::SetCursorScreenPos(handle);
         ImGui::InvisibleButton("##resize", ImVec2(kResizeHandle, kResizeHandle));
-        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&
-            drag_ == DragKind::None) {
-            dragUndoPrev_ = undo_;
-            pushLayoutUndo();
-            dragUndoPushed_ = true;
-            drag_ = DragKind::Resize;
-            dragIndex_ = index;
-            dragStart_ = cell.rect;
-            dragMouse0_ = ImGui::GetIO().MousePos;
-        }
+        if (ImGui::IsItemActivated()) grid().beginGesture(cell.id, true);
+        if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
         const ImVec2 ha = ImGui::GetItemRectMin();
         const ImVec2 hb = ImGui::GetItemRectMax();
         ImGui::GetWindowDrawList()->AddTriangleFilled(ImVec2(hb.x, ha.y), hb, ImVec2(ha.x, hb.y),
-                                                       theme::u32(theme::mutedFg()));
+                                                      theme::u32(theme::mutedFg()));
     }
 
     ImGui::EndChild();
@@ -3110,52 +2613,28 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
 
 void CustomViews::drawGrid(UiContext& ui, ImVec2 size) {
     CustomView& view = active();
-    ImGui::BeginChild("##view-grid", size, ImGuiChildFlags_None);
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const int cols = std::max(1, view.columns);
-    const float gap = view.gap;
-    const float unitW = avail.x / static_cast<float>(cols);
-    int maxRowForFit = 1;
-    for (const ViewCell& cell : view.cells) {
-        maxRowForFit = std::max(maxRowForFit, cell.rect.y + cell.rect.h);
-    }
-    // Fill the Plots pane when the board fits. A fixed 160px row leaves a
-    // gap on a tall window and overflows a short one before the cells shrink.
-    const float minRow = 88.0f;
-    const float fit = avail.y / static_cast<float>(std::max(1, maxRowForFit));
-    const float unitH = fit >= minRow ? fit : std::max(minRow, view.rowHeight);
-    int maxRow = 1;
-    for (const ViewCell& cell : view.cells) {
-        maxRow = std::max(maxRow, cell.rect.y + cell.rect.h);
-    }
-    ImGui::Dummy(ImVec2(avail.x, static_cast<float>(maxRow) * unitH));
-    const ImVec2 origin = ImGui::GetWindowPos();
-    const ImVec2 scroll(ImGui::GetScrollX(), ImGui::GetScrollY());
-
+    std::vector<GridPanel> panels;
     for (int i = 0; i < static_cast<int>(view.cells.size()); ++i) {
-        ViewCell& cell = view.cells[static_cast<std::size_t>(i)];
-        const float x = static_cast<float>(cell.rect.x) * unitW;
-        const float y = static_cast<float>(cell.rect.y) * unitH;
-        const float w = std::max(40.0f, static_cast<float>(cell.rect.w) * unitW - gap);
-        const float h = std::max(48.0f, static_cast<float>(cell.rect.h) * unitH - gap);
-        ImGui::SetCursorScreenPos(ImVec2(origin.x + x - scroll.x, origin.y + y - scroll.y));
-        drawCell(ui, cell, ImVec2(w, h), i);
+        auto& cell = view.cells[i];
+        panels.push_back({cell.id, cell.title, &cell.rect,
+                          [&, i](ImVec2 dimensions) { drawCell(ui, active().cells[i], dimensions, i); },
+                          false, false, cell.kind == ViewCellKind::Value});
     }
-    ImGui::SetCursorScreenPos(ImVec2(origin.x - scroll.x, origin.y - scroll.y));
-    ImGui::Dummy(ImVec2(avail.x, static_cast<float>(maxRow) * unitH));
-    updateDrag(ImVec2(origin.x - scroll.x, origin.y - scroll.y), unitW, unitH);
+    if (grid().draw(panels, size, view.locked)) {
+        undo_ = {};
+        markDirty();
+    }
     if (export_.active && export_.settleFrames == 0 && !gPlotPng.ready) {
-        const ImVec2 a = ImGui::GetWindowPos();
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         gPlotPng.ready = true;
         gPlotPng.x = a.x;
         gPlotPng.y = a.y;
-        gPlotPng.w = avail.x;
-        gPlotPng.h = std::min(avail.y, static_cast<float>(maxRow) * unitH);
+        gPlotPng.w = b.x - a.x;
+        gPlotPng.h = b.y - a.y;
         gPlotPng.name = export_.filename;
         status_ = "Saved " + export_.filename;
         export_ = {};
     }
-    ImGui::EndChild();
 }
 
 void CustomViews::draw(UiContext& ui) {
@@ -3173,8 +2652,7 @@ void CustomViews::draw(UiContext& ui) {
     doc_.active = clampi(doc_.active, 0, static_cast<int>(doc_.views.size()) - 1);
     tickPlotExport();
 
-    if (!ImGui::GetIO().WantTextInput && ImGui::GetIO().KeyCtrl &&
-        ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+    if (!ImGui::GetIO().WantTextInput && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
         undoLastLayout();
     }
 
@@ -3182,14 +2660,17 @@ void CustomViews::draw(UiContext& ui) {
     if (!plotScrubbing_ && !doc_.views.empty()) {
         alignScrubWindowToCursor(active(), static_cast<double>(ui.arena.effectiveCursorMs()));
     }
+    requestPanHistory_ =
+        !plotPan_ || panHistoryRequestS_ < 0.0 || ImGui::GetTime() - panHistoryRequestS_ >= 0.10;
+    if (plotPan_ && requestPanHistory_) panHistoryRequestS_ = ImGui::GetTime();
     drawGrid(ui, ImGui::GetContentRegionAvail());
     if (!export_.active || export_.settleFrames > 0) {
         drawPicker(ui);
     }
     const ImGuiIO& io = ImGui::GetIO();
     const bool pointerDown = io.MouseDown[ImGuiMouseButton_Left] || plotScrubbing_;
-    if (ui.arena.timelineIsLive() && !pointerDown && anyScrubHold() &&
-        std::fabs(io.MouseWheel) < 0.01f && std::fabs(io.MouseWheelH) < 0.01f) {
+    if (ui.arena.timelineIsLive() && !pointerDown && anyScrubHold() && std::fabs(io.MouseWheel) < 0.01f &&
+        std::fabs(io.MouseWheelH) < 0.01f) {
         releaseScrubHolds(active());
         ui.arena.setPreviewCursor(0, false);
     }

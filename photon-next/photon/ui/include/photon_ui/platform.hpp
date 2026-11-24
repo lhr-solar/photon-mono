@@ -11,7 +11,9 @@
 namespace photon::ui {
 
 #ifdef __EMSCRIPTEN__
-inline double nowMs() { return emscripten_get_now(); }
+inline double nowMs() {
+    return emscripten_get_now();
+}
 #else
 inline double nowMs() {
     using Clock = std::chrono::steady_clock;
@@ -30,6 +32,9 @@ struct NativePageOptions {
     std::string publicHost;
     std::string screen;
     std::string password;  // LAN password, sent as hello.token
+    std::string capturePath;  // --capture: render a hidden QA frame to this BMP and exit
+    int captureWidth = 1440, captureHeight = 900;
+    int captureFrames = 60;
     double quitAfterMs = 0.0;
 };
 
