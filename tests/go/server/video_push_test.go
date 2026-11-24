@@ -36,13 +36,13 @@ func newVideoStore(t *testing.T) *VideoStore {
 }
 
 // newVideoHub returns a LAN hub that serves store as its video.
-func newVideoHub(t *testing.T, store *VideoStore) *v2Hub {
+func newVideoHub(t *testing.T, store *VideoStore) *hub {
 	t.Helper()
-	return newV2Hub(&Config{Password: "secret"}, NewClientGate("secret"), func() string { return "run-test" }, newLiveRing(liveRingMinFrames), nil, store)
+	return newHub(&Config{Password: "secret"}, NewClientGate("secret"), func() string { return "run-test" }, newLiveRing(liveRingMinFrames), nil, store)
 }
 
 // helloVideo dials h and completes hello. It returns the connection and the hello_ack.
-func helloVideo(t *testing.T, h *v2Hub) (*wsConn, helloAck) {
+func helloVideo(t *testing.T, h *hub) (*wsConn, helloAck) {
 	t.Helper()
 	conn := dialV2(t, serveHub(t, h, false), nil)
 	sendV2(t, conn, hello(2, "secret"))
@@ -358,8 +358,8 @@ func TestVideoLiveStreamsInOrder(t *testing.T) {
 	if st.Clock != "receive" {
 		t.Fatalf("clock %q, want receive: the store has no RTP clock", st.Clock)
 	}
-	waitUntil(t, "the frames to be counted", func() bool { return v2Metadata(h).VideoFrames == 53 })
-	m := v2Metadata(h)
+	waitUntil(t, "the frames to be counted", func() bool { return clientsMetadata(h).VideoFrames == 53 })
+	m := clientsMetadata(h)
 	wantBytes := uint64(len(sps) + len(pps) + len(idr))
 	for _, w := range want {
 		wantBytes += uint64(len(w.data))
@@ -520,7 +520,7 @@ func TestVideoOffStopsSending(t *testing.T) {
 // Without a video store, hello_ack has no video feature, and video_subscribe and
 // video_seek get an error that says so.
 func TestVideoWithoutStoreHasNoVideo(t *testing.T) {
-	h := newV2Hub(&Config{Password: "secret"}, NewClientGate("secret"), func() string { return "run-test" }, newLiveRing(liveRingMinFrames), nil, nil)
+	h := newHub(&Config{Password: "secret"}, NewClientGate("secret"), func() string { return "run-test" }, newLiveRing(liveRingMinFrames), nil, nil)
 	conn, ack := helloVideo(t, h)
 	if slices.Contains(ack.Features, "video") {
 		t.Fatalf("features %v, want no video", ack.Features)

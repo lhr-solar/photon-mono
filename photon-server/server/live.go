@@ -180,7 +180,7 @@ func (c *v2Client) subscribe(data []byte) {
 // frames, until the client is done. It never blocks the ingest writer: it only
 // reads the ring. A client that falls so far behind that its next frame is
 // overwritten is sent a Gap and moved to the newest frame.
-func (c *v2Client) pushLive(h *v2Hub) {
+func (c *v2Client) pushLive(h *hub) {
 	ring := h.ring
 	buf := make([]liveFrame, 0, v2LiveFrames)
 	var (
@@ -272,7 +272,7 @@ func (c *v2Client) pushLive(h *v2Hub) {
 
 // sendSamples queues samples as LiveSamples messages and counts them. It returns
 // false, without finishing, once the client is done.
-func (c *v2Client) sendSamples(h *v2Hub, samples []liveSample) bool {
+func (c *v2Client) sendSamples(h *hub, samples []liveSample) bool {
 	for _, m := range liveSampleMessages(samples) {
 		if !c.enqueueLive(outMsg{typ: wsBinary, data: m}) {
 			return false
@@ -285,7 +285,7 @@ func (c *v2Client) sendSamples(h *v2Hub, samples []liveSample) bool {
 // dropSubscriptions clears every client's subscription and wakes its pusher, which
 // then waits for a new one. The indexes of the old subscriptions no longer mean the
 // same signals. h.mu must be held.
-func (h *v2Hub) dropSubscriptions() {
+func (h *hub) dropSubscriptions() {
 	for cl := range h.clients {
 		cl.sub.Store(nil)
 		select {

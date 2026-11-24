@@ -69,7 +69,7 @@ type ServerMetadata struct {
 	Video       VideoMetadata   `json:"video"`
 	CAN         CANMetadata     `json:"can"`
 	Influx      InfluxMetadata  `json:"influx"`
-	V2          V2Metadata      `json:"v2"`
+	Clients     ClientsMetadata `json:"clients"`
 	Archive     ArchiveMetadata `json:"archive"`
 	Config      ConfigMetadata  `json:"config"`
 }
@@ -94,8 +94,8 @@ func influxMetadata(w *dbWriter) InfluxMetadata {
 	}
 }
 
-// V2Metadata is what the protocol v2 listeners report.
-type V2Metadata struct {
+// ClientsMetadata is what the protocol v2 listeners report.
+type ClientsMetadata struct {
 	LANListening    bool   `json:"lan_listening"`
 	CFListening     bool   `json:"cf_listening"`
 	Clients         int    `json:"clients"`           // connections past hello
@@ -119,10 +119,10 @@ type V2Metadata struct {
 	VideoSkips   uint64 `json:"video_skips"`   // live video skips: a client fell behind or took no piece for 2 s
 }
 
-// v2Metadata reads the protocol v2 counts; h is nil when v2 is not running.
-func v2Metadata(h *v2Hub) V2Metadata {
+// clientsMetadata reads the protocol v2 counts; h is nil when v2 is not running.
+func clientsMetadata(h *hub) ClientsMetadata {
 	if h == nil {
-		return V2Metadata{}
+		return ClientsMetadata{}
 	}
 	h.mu.Lock()
 	clients, subscribers, videoClients := len(h.clients), 0, 0
@@ -136,7 +136,7 @@ func v2Metadata(h *v2Hub) V2Metadata {
 	}
 	h.mu.Unlock()
 	frames, head := h.ring.stats()
-	meta := V2Metadata{
+	meta := ClientsMetadata{
 		LANListening:    h.lanListening.Load(),
 		CFListening:     h.cfListening.Load(),
 		Clients:         clients,
@@ -341,7 +341,7 @@ func writeServerMetadata(
 				BadClock:   canStats.badClock.Load(),
 			},
 			Influx:  influxMetadata(influxWriter.Load()),
-			V2:      v2Metadata(v2Current.Load()),
+			Clients: clientsMetadata(currentHub.Load()),
 			Archive: archiveMetadata(archiveCurrent.Load()),
 			Config:  configMetadata(settings.current()),
 		}

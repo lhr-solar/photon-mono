@@ -23,22 +23,22 @@ const tileTestRun = "run-test"
 
 // newTileHub returns a LAN hub on the test catalog, with history from fake, and
 // live as its live run.
-func newTileHub(t *testing.T, fake *fakeQueries, live func() string) *v2Hub {
+func newTileHub(t *testing.T, fake *fakeQueries, live func() string) *hub {
 	t.Helper()
 	return newTileHubOn(t, fake, live, loadTestCatalog(t))
 }
 
 // newTileHubOn is newTileHub on the catalog cat.
-func newTileHubOn(t *testing.T, fake *fakeQueries, live func() string, cat *dbc.Catalog) *v2Hub {
+func newTileHubOn(t *testing.T, fake *fakeQueries, live func() string, cat *dbc.Catalog) *hub {
 	t.Helper()
 	return newTileHubURL(t, newFakeQueryServer(t, fake), live, cat)
 }
 
 // newTileHubURL is newTileHubOn with history from the InfluxDB at url.
-func newTileHubURL(t *testing.T, url string, live func() string, cat *dbc.Catalog) *v2Hub {
+func newTileHubURL(t *testing.T, url string, live func() string, cat *dbc.Catalog) *hub {
 	t.Helper()
 	q := newInfluxQuerier(url, "photon_test", "", 6)
-	h := newV2Hub(&Config{Password: "secret"}, NewClientGate("secret"), live, newLiveRing(liveRingMinFrames), q, nil)
+	h := newHub(&Config{Password: "secret"}, NewClientGate("secret"), live, newLiveRing(liveRingMinFrames), q, nil)
 	h.SetCatalog(cat)
 	return h
 }
@@ -47,7 +47,7 @@ func newTileHubURL(t *testing.T, url string, live func() string, cat *dbc.Catalo
 func fixedLive(id string) func() string { return func() string { return id } }
 
 // tileConn dials h and completes hello, reading the hello_ack and the catalog.
-func tileConn(t *testing.T, h *v2Hub) *wsConn {
+func tileConn(t *testing.T, h *hub) *wsConn {
 	t.Helper()
 	conn := dialV2(t, serveHub(t, h, false), nil)
 	sendV2(t, conn, hello(2, "secret"))
@@ -568,7 +568,7 @@ func TestTileRequestMalformedIsBadRequest(t *testing.T) {
 
 // Without a catalog there are no signals, so a tile request is refused.
 func TestTileWithoutCatalogIsTileError(t *testing.T) {
-	h := newV2Hub(&Config{Password: "secret"}, NewClientGate("secret"), fixedLive(tileTestRun), newLiveRing(liveRingMinFrames),
+	h := newHub(&Config{Password: "secret"}, NewClientGate("secret"), fixedLive(tileTestRun), newLiveRing(liveRingMinFrames),
 		newInfluxQuerier("http://127.0.0.1:1", "photon_test", "", 1), nil)
 	conn := dialV2(t, serveHub(t, h, false), nil)
 	sendV2(t, conn, hello(2, "secret"))
@@ -648,7 +648,7 @@ func TestLiveRunTileIsCachedOnce(t *testing.T) {
 	if !first.Sealed || second.QID != 2 || !slices.Equal(first.Raw, second.Raw) || !slices.Equal(first.TMS, second.TMS) {
 		t.Fatalf("first %+v, second %+v", first, second)
 	}
-	if m := v2Metadata(h); m.TileCacheHits != 1 || m.TileCacheBytes <= 0 || m.TilesServed != 2 {
+	if m := clientsMetadata(h); m.TileCacheHits != 1 || m.TileCacheBytes <= 0 || m.TilesServed != 2 {
 		t.Fatalf("metadata hits %d bytes %d served %d", m.TileCacheHits, m.TileCacheBytes, m.TilesServed)
 	}
 }
@@ -688,7 +688,7 @@ func TestOtherRunTilesAreNeverCached(t *testing.T) {
 	if n := len(f.queries()); n != 2 {
 		t.Fatalf("%d queries, want 2", n)
 	}
-	if m := v2Metadata(h); m.TileCacheBytes != 0 {
+	if m := clientsMetadata(h); m.TileCacheBytes != 0 {
 		t.Fatalf("cache holds %d bytes of another run's tiles", m.TileCacheBytes)
 	}
 }

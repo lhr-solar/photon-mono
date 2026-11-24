@@ -94,14 +94,14 @@ func sigIndexer(t *testing.T, cat *dbc.Catalog) func(msg, sig string) int64 {
 }
 
 // newLiveHub returns a LAN hub whose live ring holds capacity frames.
-func newLiveHub(t *testing.T, capacity int) *v2Hub {
+func newLiveHub(t *testing.T, capacity int) *hub {
 	t.Helper()
-	return newV2Hub(&Config{Password: "secret"}, NewClientGate("secret"), func() string { return "run-test" }, newLiveRing(capacity), nil, nil)
+	return newHub(&Config{Password: "secret"}, NewClientGate("secret"), func() string { return "run-test" }, newLiveRing(capacity), nil, nil)
 }
 
 // liveConn dials h and completes hello. When the hub has a catalog, the catalog
 // that follows hello_ack is read too.
-func liveConn(t *testing.T, h *v2Hub) *wsConn {
+func liveConn(t *testing.T, h *hub) *wsConn {
 	t.Helper()
 	conn := dialV2(t, serveHub(t, h, false), nil)
 	sendV2(t, conn, hello(2, "secret"))
@@ -243,7 +243,7 @@ func pipeClient(t *testing.T) (*v2Client, *wsConn) {
 }
 
 // runLive starts the reader, writer and pusher of a pipe client, as serveWS does.
-func runLive(c *v2Client, h *v2Hub) {
+func runLive(c *v2Client, h *hub) {
 	c.hub = h
 	go c.readLoop(context.Background(), time.Minute)
 	go c.writeLoop()
@@ -566,17 +566,17 @@ func TestV2MetadataCountsLive(t *testing.T) {
 	h := newLiveHub(t, 4096)
 	h.SetCatalog(cat)
 	conn := liveConn(t, h)
-	if m := v2Metadata(h); m.LiveRingFrames != 4096 || m.LiveRingHead != 0 || m.LiveSubscribers != 0 || m.Clients != 1 || m.LiveSamplesSent != 0 {
+	if m := clientsMetadata(h); m.LiveRingFrames != 4096 || m.LiveRingHead != 0 || m.LiveSubscribers != 0 || m.Clients != 1 || m.LiveSamplesSent != 0 {
 		t.Fatalf("before subscribing: %+v", m)
 	}
 	subscribeTo(t, conn, sigIndexer(t, cat)("Std100", "A"))
-	waitUntil(t, "the subscriber to be counted", func() bool { return v2Metadata(h).LiveSubscribers == 1 })
+	waitUntil(t, "the subscriber to be counted", func() bool { return clientsMetadata(h).LiveSubscribers == 1 })
 	h.ring.appendBuffer(frameBatch(nowMS(), testFrame{id: 0x100, data: []byte{1}}, testFrame{id: 0x100, data: []byte{2}}))
-	if m := v2Metadata(h); m.LiveRingHead != 2 {
+	if m := clientsMetadata(h); m.LiveRingHead != 2 {
 		t.Fatalf("ring head %d after two frames, want 2", m.LiveRingHead)
 	}
 	collectSamples(t, conn, 2)
-	waitUntil(t, "the samples to be counted", func() bool { return v2Metadata(h).LiveSamplesSent == 2 })
+	waitUntil(t, "the samples to be counted", func() bool { return clientsMetadata(h).LiveSamplesSent == 2 })
 }
 
 // A client whose queues are full while the ring overwrites its frames is sent a

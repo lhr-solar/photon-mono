@@ -28,13 +28,13 @@ const (
 	v2StopTimeout  = 2 * time.Second
 )
 
-// v2Current is the running protocol v2 hub, for the metadata. It is nil when
+// currentHub is the running protocol v2 hub, for the metadata. It is nil when
 // protocol v2 is not running.
-var v2Current atomic.Pointer[v2Hub]
+var currentHub atomic.Pointer[hub]
 
-// v2Hub is the protocol v2 server: its listeners, the clients past hello, and
+// hub is the protocol v2 server: its listeners, the clients past hello, and
 // the catalog they are sent.
-type v2Hub struct {
+type hub struct {
 	gate        *ClientGate
 	verifier    *accessVerifier // Cloudflare Access check; nil when that listener is off
 	webDir      string          // static bundle served at /; empty for none
@@ -69,14 +69,14 @@ type v2Hub struct {
 	signals    []tileSignal // the signals of cat in catalog index order
 }
 
-// newV2Hub builds the protocol v2 hub. Its LAN login is the gate's password.
+// newHub builds the protocol v2 hub. Its LAN login is the gate's password.
 // Cloudflare Access is checked only when both cfg.CFTeam and cfg.CFAud are set.
 // liveRun gives the frame session ID for hello_ack, or "" when there is none; nil
 // means "". ring is the live frame ring the clients read; it must not be nil.
 // querier answers the history requests; nil means history is off. video is the
 // store the clients' video comes from; nil means there is no video.
-func newV2Hub(cfg *Config, gate *ClientGate, liveRun func() string, ring *liveRing, querier *influxQuerier, video *VideoStore) *v2Hub {
-	h := &v2Hub{
+func newHub(cfg *Config, gate *ClientGate, liveRun func() string, ring *liveRing, querier *influxQuerier, video *VideoStore) *hub {
+	h := &hub{
 		gate:         gate,
 		webDir:       cfg.WebDir,
 		liveRun:      liveRun,
@@ -106,7 +106,7 @@ var emptyCatalog = []byte(`{"type":"catalog","sha":"","buses":[],"messages":[]}`
 // sent it when its SHA is new. A nil c means decoding is off: clients that had
 // a catalog get an empty one, and later hellos get none. A new catalog clears
 // every client's subscription, since its signal indexes change meaning.
-func (h *v2Hub) SetCatalog(c *dbc.Catalog) {
+func (h *hub) SetCatalog(c *dbc.Catalog) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if c == nil {
@@ -137,7 +137,7 @@ func (h *v2Hub) SetCatalog(c *dbc.Catalog) {
 
 // handler serves the WebSocket at /v2 and, when there is a web dir, the bundle
 // at /. cf says whether the listener sits behind Cloudflare Access.
-func (h *v2Hub) handler(cf bool) http.Handler {
+func (h *hub) handler(cf bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v2", func(w http.ResponseWriter, r *http.Request) {
 		h.serveWS(w, r, cf)
@@ -150,7 +150,7 @@ func (h *v2Hub) handler(cf bool) http.Handler {
 
 // serveWS runs one protocol v2 connection from upgrade to close: admission, the
 // login and hello, then messages until the client leaves or goes quiet.
-func (h *v2Hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
+func (h *hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
 	ip := remoteHost(r.RemoteAddr)
 	if err := h.gate.AdmitIP(ip); err != nil {
 		http.Error(w, "busy", http.StatusServiceUnavailable)
@@ -191,7 +191,7 @@ func (h *v2Hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
 }
 
 // verifyAccess checks the Cloudflare Access token on r and returns its email.
-func (h *v2Hub) verifyAccess(r *http.Request) (string, error) {
+func (h *hub) verifyAccess(r *http.Request) (string, error) {
 	if h.verifier == nil {
 		return "", errors.New("cloudflare access is not configured")
 	}
@@ -200,7 +200,7 @@ func (h *v2Hub) verifyAccess(r *http.Request) (string, error) {
 
 // admitHello reads the first message, which must be a hello that passes the
 // login, and returns the user it names. A connection that fails is closed here.
-func (h *v2Hub) admitHello(ctx context.Context, conn *wsConn, ip, email string, cf bool) (string, bool) {
+func (h *hub) admitHello(ctx context.Context, conn *wsConn, ip, email string, cf bool) (string, bool) {
 	rctx, cancel := context.WithTimeout(ctx, h.helloTimeout)
 	typ, data, err := conn.Read(rctx)
 	cancel()
@@ -230,7 +230,7 @@ func (h *v2Hub) admitHello(ctx context.Context, conn *wsConn, ip, email string, 
 
 // reject closes a connection that failed its hello or its login, with policy
 // violation 1008 and the reason.
-func (h *v2Hub) reject(conn *wsConn, ip, reason string) {
+func (h *hub) reject(conn *wsConn, ip, reason string) {
 	h.authFailures.Add(1)
 	log.Printf("[photon-server] v2 connection from %s closed: %s", ip, reason)
 	_ = conn.Close(wsStatusPolicyViolation, reason)
@@ -239,7 +239,7 @@ func (h *v2Hub) reject(conn *wsConn, ip, reason string) {
 // register makes c a client past hello. Its hello_ack and then the current
 // catalog, if there is one, are queued under h.mu, so a catalog that changes
 // later cannot overtake them.
-func (h *v2Hub) register(c *v2Client, user string) {
+func (h *hub) register(c *v2Client, user string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	features := []string{"catalog", "live", "runs", "tiles"}
@@ -263,7 +263,7 @@ func (h *v2Hub) register(c *v2Client, user string) {
 	h.clients[c] = struct{}{}
 }
 
-func (h *v2Hub) unregister(c *v2Client) {
+func (h *hub) unregister(c *v2Client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.clients, c)
@@ -273,7 +273,7 @@ func (h *v2Hub) unregister(c *v2Client) {
 // peer answers the close or the close wait runs out, and its handler then
 // returns; this waits for those handlers until ctx is done, then drops the
 // connections that are left.
-func (h *v2Hub) closeClients(ctx context.Context) {
+func (h *hub) closeClients(ctx context.Context) {
 	h.mu.Lock()
 	clients := make([]*v2Client, 0, len(h.clients))
 	for c := range h.clients {
@@ -299,7 +299,7 @@ func (h *v2Hub) closeClients(ctx context.Context) {
 // goroutine writes to conn; everything else queues on one of the three queues.
 type v2Client struct {
 	conn    *wsConn
-	hub     *v2Hub        // the hub the client is on; set before its reader starts
+	hub     *hub        // the hub the client is on; set before its reader starts
 	control chan outMsg   // replies and catalogs; sent first
 	live    chan outMsg   // LiveSamples, Gap and tile pieces; the sender waits when full
 	bulk    chan outMsg   // bulk data such as video; sent when the others are empty
@@ -545,11 +545,11 @@ func writeWS(conn *wsConn, typ wsMessageType, msg []byte) error {
 	return conn.Write(ctx, typ, msg)
 }
 
-// startV2 opens the protocol v2 listeners: the LAN one on cfg.Host:cfg.ClientPort,
+// startClients opens the protocol v2 listeners: the LAN one on cfg.Host:cfg.ClientPort,
 // and the Cloudflare one on 127.0.0.1:cfg.CFPort when Access is configured. A
 // listener that cannot start is logged and left off. Cancelling ctx ends every
 // connection. The returned stop shuts the listeners and closes the clients.
-func startV2(ctx context.Context, cfg *Config, h *v2Hub) (stop func()) {
+func startClients(ctx context.Context, cfg *Config, h *hub) (stop func()) {
 	var servers []*http.Server
 	serve := func(name, addr string, cf bool) {
 		ln, err := net.Listen("tcp", addr)

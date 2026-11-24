@@ -107,7 +107,7 @@ const sessionQueryNoRev = `SELECT id, dbc_label, dbc_sha, start, "end" FROM sess
 
 // listRuns returns the reply to runs_list: every session InfluxDB has, newest
 // first. It is an error reply when the query fails.
-func (h *v2Hub) listRuns(ctx context.Context) []byte {
+func (h *hub) listRuns(ctx context.Context) []byte {
 	runs := []v2Run{}
 	if h.querier != nil {
 		rows, err := h.querier.query(ctx, sessionQuery, nil)
@@ -161,7 +161,7 @@ func sessionRun(row map[string]any, live string) (v2Run, error) {
 
 // tileTarget checks a tile request against the catalog, and returns the signal
 // and the sha of the catalog it came from.
-func (h *v2Hub) tileTarget(signal int64, level int, index int64) (tileSignal, string, error) {
+func (h *hub) tileTarget(signal int64, level int, index int64) (tileSignal, string, error) {
 	if level < 0 || level >= len(tileLevelMS) {
 		return tileSignal{}, "", fmt.Errorf("level %d is not in 0 to %d", level, len(tileLevelMS)-1)
 	}
@@ -196,7 +196,7 @@ var errTileStopped = errors.New("tile request stopped")
 // rollup_1s. A run written before rollup_1s existed has no rollup rows, so when that
 // query gives none, the frame rows answer instead; for an empty tile that costs a
 // second query. It returns errTileStopped when send refuses a piece.
-func (h *v2Hub) streamTile(ctx context.Context, job tileJob, sealed bool, send tileSend) error {
+func (h *hub) streamTile(ctx context.Context, job tileJob, sealed bool, send tileSend) error {
 	spanNS := tileSpanMS(job.level) * nsPerMs
 	fromNS, toNS, inRun, err := h.clampToRun(ctx, job.run, job.index*spanNS, (job.index+1)*spanNS)
 	if err != nil {
@@ -270,7 +270,7 @@ func (r *runSpans) store(run string, c cachedSpan) {
 // runSpanOf returns the span of run, and whether InfluxDB has a session row for it.
 // A finished run's span is read once and kept. The live run keeps its start, and its
 // end is now.
-func (h *v2Hub) runSpanOf(ctx context.Context, run string) (runSpan, bool, error) {
+func (h *hub) runSpanOf(ctx context.Context, run string) (runSpan, bool, error) {
 	live := run != "" && run == h.liveRun()
 	h.spans.mu.Lock()
 	c, cached := h.spans.m[run]
@@ -315,7 +315,7 @@ func spanOf(c cachedSpan, live bool) runSpan {
 // row is not clamped. The live run is clamped at its end only: its start may be
 // older than the frames it gets, and an empty tile of the live run may be cached, so
 // its window must not be cut short at the start.
-func (h *v2Hub) clampToRun(ctx context.Context, run string, fromNS, toNS int64) (lo, hi int64, inRun bool, err error) {
+func (h *hub) clampToRun(ctx context.Context, run string, fromNS, toNS int64) (lo, hi int64, inRun bool, err error) {
 	span, known, err := h.runSpanOf(ctx, run)
 	if err != nil {
 		return 0, 0, false, err

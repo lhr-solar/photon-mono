@@ -30,13 +30,13 @@ func loadTestCatalog(t *testing.T) *dbc.Catalog {
 
 // newTestHub returns a LAN hub whose password is "secret" and whose live run is
 // "run-test".
-func newTestHub(t *testing.T) *v2Hub {
+func newTestHub(t *testing.T) *hub {
 	t.Helper()
-	return newV2Hub(&Config{Password: "secret"}, NewClientGate("secret"), func() string { return "run-test" }, newLiveRing(liveRingMinFrames), nil, nil)
+	return newHub(&Config{Password: "secret"}, NewClientGate("secret"), func() string { return "run-test" }, newLiveRing(liveRingMinFrames), nil, nil)
 }
 
 // serveHub serves h on a test server and returns the WebSocket URL of /v2.
-func serveHub(t *testing.T, h *v2Hub, cf bool) string {
+func serveHub(t *testing.T, h *hub, cf bool) string {
 	t.Helper()
 	srv := httptest.NewServer(h.handler(cf))
 	t.Cleanup(srv.Close)

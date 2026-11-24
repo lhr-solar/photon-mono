@@ -62,7 +62,7 @@ func TestTilesFromRollupIntoRealInfluxDB(t *testing.T) {
 		t.Fatalf("the writer dropped %d rows", n)
 	}
 
-	h := newV2Hub(&Config{Password: "secret"}, NewClientGate("secret"), func() string { return "" },
+	h := newHub(&Config{Password: "secret"}, NewClientGate("secret"), func() string { return "" },
 		newLiveRing(liveRingMinFrames), newInfluxQuerier(url, db, "", 4), nil)
 	h.SetCatalog(cat)
 	conn := tileConn(t, h)

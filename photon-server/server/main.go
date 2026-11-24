@@ -199,8 +199,8 @@ func main() {
 	if !strings.EqualFold(cfg.InfluxURL, "off") {
 		querier = newInfluxQuerier(cfg.InfluxURL, cfg.InfluxDB, cfg.InfluxToken, cfg.InfluxQueries)
 	}
-	hub := newV2Hub(cfg, gate, liveRun, ring, querier, videoStore)
-	v2Current.Store(hub)
+	hub := newHub(cfg, gate, liveRun, ring, querier, videoStore)
+	currentHub.Store(hub)
 
 	decoder := startCANDecoder(cfg.CAN, session)
 	// The observer can change these while the server runs.
@@ -214,7 +214,7 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stopV2 := startV2(ctx, cfg, hub)
+	stopClients := startClients(ctx, cfg, hub)
 
 	// The archiver compresses sealed chunks, and uploads them when -archive-remote is set.
 	// If it cannot start, the server runs without it.
@@ -302,7 +302,7 @@ func main() {
 	if rtcpErr == nil {
 		_ = videoRTCP.Close()
 	}
-	stopV2()
+	stopClients()
 
 	// Wait for existing ingress readers to finish reading and close ingress channel
 	ingressConnWg.Wait()

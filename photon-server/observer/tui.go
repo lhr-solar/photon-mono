@@ -33,7 +33,7 @@ type metadata struct {
 	Goroutines  int       `json:"goroutines"`
 	MemoryBytes uint64    `json:"memory_bytes"`
 	Ingress     ingress   `json:"ingress"`
-	V2          v2Meta    `json:"v2"`
+	Clients     v2Meta    `json:"clients"`
 	Queue       queue     `json:"queue"`
 	Storage     storage   `json:"storage"`
 	Video       videoMeta `json:"video"`
@@ -424,12 +424,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.rateLen++
 				}
 			}
-			if seconds > 0 && msg.V2.VideoBytes >= m.data.V2.VideoBytes &&
-				msg.V2.LiveSamplesSent >= m.data.V2.LiveSamplesSent {
+			if seconds > 0 && msg.Clients.VideoBytes >= m.data.Clients.VideoBytes &&
+				msg.Clients.LiveSamplesSent >= m.data.Clients.LiveSamplesSent {
 				m.prevClientByteRate = m.clientByteRate
 				m.prevClientMessageRate = m.clientMessageRate
-				m.clientByteRate = float64(msg.V2.VideoBytes-m.data.V2.VideoBytes) / seconds
-				m.clientMessageRate = float64(msg.V2.LiveSamplesSent-m.data.V2.LiveSamplesSent) / seconds
+				m.clientByteRate = float64(msg.Clients.VideoBytes-m.data.Clients.VideoBytes) / seconds
+				m.clientMessageRate = float64(msg.Clients.LiveSamplesSent-m.data.Clients.LiveSamplesSent) / seconds
 			}
 		}
 		m.clientGeneration++
@@ -1239,7 +1239,7 @@ func (m model) packetDetails() string {
 }
 
 func (m model) clientSummary() string {
-	v := m.data.V2
+	v := m.data.Clients
 	lanState := "off"
 	if v.LANListening {
 		lanState = "listening"
