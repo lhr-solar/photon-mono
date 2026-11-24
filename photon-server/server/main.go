@@ -33,6 +33,9 @@ func applyMemLimit(limit int64) {
 func main() {
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds)
 
+	if len(os.Args) > 1 && os.Args[1] == "import-tsdb" {
+		os.Exit(importTSDBMain(os.Args[2:], os.Getenv, os.Stdin, os.Stdout))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "backfill" {
 		os.Exit(backfillMain(os.Args[2:], os.Getenv, os.Stdout))
 	}

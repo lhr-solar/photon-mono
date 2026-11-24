@@ -254,6 +254,81 @@ func (s *frameSession) appendFrame(l *frameLayout, data []byte, tNS int64) {
 	s.n++
 }
 
+// fieldValue is one signal's value for appendValues: Int for an integer
+// signal (its raw value), Float for an IEEE float one. Set says it is there.
+type fieldValue struct {
+	Set   bool
+	Int   int64
+	Float float64
+}
+
+// appendValues adds a frame row from values instead of frame bytes: vals is
+// parallel to l.fields, and only the fields that are Set are written. It is
+// appendFrame for data that was stored decoded (the old client TSDB), where a
+// frame cannot be rebuilt without making up the signals it did not keep. page
+// is the mux page (-1 for none) and tap is written when hasTap.
+func (s *frameSession) appendValues(l *frameLayout, page int16, hasTap bool, tap uint64, vals []fieldValue, tNS int64) {
+	ms := tNS / nsPerMs
+	if s.startMs == 0 || ms < s.startMs {
+		s.startMs = ms
+	}
+	if ms > s.endMs {
+		s.endMs = ms
+	}
+	s.framed = true
+	acc := s.rollupBucketFor(l, page, tNS)
+
+	start := len(s.buf)
+	b := append(s.buf, s.prefix...)
+	b = append(b, l.msgTag...)
+	if hasTap {
+		b = append(b, ",tap="...)
+		b = strconv.AppendUint(b, tap, 10)
+	}
+	sep := byte(' ')
+	for i := range l.fields {
+		f := &l.fields[i]
+		if i >= len(vals) || !vals[i].Set || (f.sig.Mux >= 0 && f.sig.Mux != page) {
+			continue
+		}
+		if f.sig.Kind == dbc.Integer {
+			v := vals[i].Int
+			b = append(b, sep)
+			sep = ','
+			b = append(b, f.key...)
+			b = strconv.AppendInt(b, v, 10)
+			b = append(b, 'i')
+			if acc != nil {
+				acc[i].addInt(v)
+			}
+			continue
+		}
+		v, bits := vals[i].Float, 64
+		if f.sig.Kind == dbc.Float32 {
+			v, bits = float64(float32(v)), 32
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
+		b = append(b, sep)
+		sep = ','
+		b = append(b, f.key...)
+		b = strconv.AppendFloat(b, v, 'g', -1, bits)
+		if acc != nil {
+			acc[i].addFloat(v)
+		}
+	}
+	if sep == ' ' {
+		s.buf = b[:start]
+		return
+	}
+	b = append(b, ' ')
+	b = strconv.AppendInt(b, l.bump(page, tNS), 10)
+	b = append(b, '\n')
+	s.buf = b
+	s.n++
+}
+
 // rollupKey names the rollup series of one message on one page of a layout.
 type rollupKey struct {
 	l    *frameLayout
