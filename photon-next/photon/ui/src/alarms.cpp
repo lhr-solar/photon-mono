@@ -152,6 +152,26 @@ std::string bpsFaultChipLabel(int code) {
     return buf;
 }
 
+std::string linkLabel(const LinkStatus& link) {
+    const char* head = nullptr;
+    switch (link.health) {
+        case LinkHealth::Stale:
+            head = "LINK STALE";
+            break;
+        case LinkHealth::Lost:
+            head = "LINK LOST";
+            break;
+        case LinkHealth::NoData:
+            head = "NO DATA";
+            break;
+        default:
+            return {};
+    }
+    char age[32];
+    formatAge(link.ageMs, age, sizeof(age));
+    return std::string(head) + "  " + age;
+}
+
 AlarmEngine::AlarmEngine() {
     faults_.reserve(sizeof(kFaultDefs) / sizeof(kFaultDefs[0]));
     for (const auto& def : kFaultDefs) {
@@ -198,6 +218,7 @@ void AlarmEngine::resetRuntime() {
         }
     }
     for (auto& watch : watches_) {
+        watch.heard = false;
         watch.haveStart = false;
         watch.startMs = 0.0;
         watch.on = false;
@@ -208,6 +229,34 @@ void AlarmEngine::resetRuntime() {
     chips_.clear();
     selectedKey_ = -1;
     nowMs_ = 0.0;
+    link_ = LinkStatus{};
+    linkWaitStartMs_ = 0.0;
+}
+
+void AlarmEngine::updateLink(bool connected, bool live, double silenceMs, double wallNowMs) {
+    if (!connected || !live) {
+        link_ = LinkStatus{};
+        linkWaitStartMs_ = 0.0;
+        return;
+    }
+    if (silenceMs < 0.0) {
+        // Connected on Live but nothing has arrived since (re)connect.
+        if (linkWaitStartMs_ <= 0.0) {
+            linkWaitStartMs_ = wallNowMs;
+        }
+        link_.ageMs = std::max(0.0, wallNowMs - linkWaitStartMs_);
+        link_.health = LinkHealth::NoData;
+        return;
+    }
+    linkWaitStartMs_ = 0.0;
+    link_.ageMs = silenceMs;
+    if (silenceMs > kLinkLostMs) {
+        link_.health = LinkHealth::Lost;
+    } else if (silenceMs > kLinkWarnMs) {
+        link_.health = LinkHealth::Stale;
+    } else {
+        link_.health = LinkHealth::Ok;
+    }
 }
 
 void AlarmEngine::resolve(const std::vector<ctrl::CatalogSignal>& catalog, ClientArena& arena) {
@@ -352,6 +401,7 @@ void AlarmEngine::setBit(ResolvedFault& slot, int key, bool active, double value
 
 void AlarmEngine::evaluate(const ClientArena& arena, bool connected, bool playing, double nowMs) {
     nowMs_ = nowMs;
+    connected_ = connected;
     chips_.clear();
     for (std::size_t i = 0; i < faults_.size(); ++i) {
         ResolvedFault& slot = faults_[i];
@@ -429,6 +479,7 @@ void AlarmEngine::evaluate(const ClientArena& arena, bool connected, bool playin
                 }
                 any = true;
             }
+            watch.heard = any;
             double age = 0.0;
             if (!any) {
                 if (!watch.haveStart) {
@@ -510,7 +561,7 @@ EcuPill AlarmEngine::ecuPill(int index) const {
                            ? "VCU"
                            : "MC");
     pill.ageMs = watch.ageMs;
-    if (!watch.watching) {
+    if (!watch.watching || !connected_) {
         pill.health = EcuHealth::Unknown;
         return pill;
     }
@@ -534,7 +585,8 @@ EcuPill AlarmEngine::ecuPill(int index) const {
     } else if (watch.ageMs > kStaleWarnMs) {
         pill.health = EcuHealth::Stale;
     } else {
-        pill.health = EcuHealth::Ok;
+        // Never heard yet: "--", not a green OK nobody has earned.
+        pill.health = watch.heard ? EcuHealth::Ok : EcuHealth::Unknown;
     }
     return pill;
 }
@@ -561,7 +613,16 @@ void drawAlarmStrip(AlarmEngine& engine, ImVec2 size) {
             anyFault = true;
         }
     }
+    const LinkStatus& link = engine.link();
+    const bool linkDown = link.health == LinkHealth::Lost || link.health == LinkHealth::NoData;
+    const bool linkStale = link.health == LinkHealth::Stale;
     EcuHealth worst = EcuHealth::Ok;
+    if (linkDown) {
+        anyFault = true;
+        worst = EcuHealth::Fault;
+    } else if (linkStale) {
+        worst = EcuHealth::Stale;
+    }
     for (int i = 0; i < 3; ++i) {
         const EcuHealth h = engine.ecuPill(i).health;
         if (h == EcuHealth::Fault || h == EcuHealth::Silent) {
@@ -571,9 +632,11 @@ void drawAlarmStrip(AlarmEngine& engine, ImVec2 size) {
             worst = EcuHealth::Stale;
         }
     }
-    const ImVec4 bg = anyFault ? theme::withAlpha(theme::danger(), 0.22f)
-                               : (worst == EcuHealth::Stale ? theme::withAlpha(theme::warning(), 0.18f)
-                                                           : theme::withAlpha(theme::success(), 0.14f));
+    const bool connected = engine.connected();
+    const ImVec4 bg = !connected  ? theme::withAlpha(theme::mutedFg(), 0.12f)
+                      : anyFault ? theme::withAlpha(theme::danger(), 0.22f)
+                                 : (worst == EcuHealth::Stale ? theme::withAlpha(theme::warning(), 0.18f)
+                                                             : theme::withAlpha(theme::success(), 0.14f));
     theme::beginCard("##alarm_strip", size, bg, theme::kStripPadding, theme::CardFit::Flush);
     theme::pushSmallFont();
 
@@ -603,6 +666,11 @@ void drawAlarmStrip(AlarmEngine& engine, ImVec2 size) {
         ImGui::PopID();
     };
 
+    const std::string linkText = linkLabel(link);
+    if (!linkText.empty()) {
+        drawPill("##link", linkText.c_str(), linkStale ? theme::warning() : theme::danger(), kLinkChipKey);
+        ImGui::SameLine(0.0f, 8.0f);
+    }
     for (int i = 0; i < 3; ++i) {
         if (i > 0) {
             ImGui::SameLine(0.0f, 8.0f);
@@ -646,7 +714,8 @@ void drawAlarmStrip(AlarmEngine& engine, ImVec2 size) {
         const ImVec4 col = severityColor(chip.severity);
         drawPill(chip.label.c_str(), chip.label.c_str(), col, chip.key);
     }
-    if (extraFaults == 0 && worst == EcuHealth::Ok) {
+    // Only claim "nominal" when we are actually hearing the car (or replaying).
+    if (connected && extraFaults == 0 && worst == EcuHealth::Ok) {
         ImGui::SameLine(0.0f, 10.0f);
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const ImVec2 sz = ImGui::CalcTextSize("All systems nominal");
@@ -666,7 +735,18 @@ void drawAlarmStrip(AlarmEngine& engine, ImVec2 size) {
         if (ImGui::BeginTabBar("##alarm_tabs")) {
             const AlarmChip* selected = engine.chip(engine.selectedKey());
             if (ImGui::BeginTabItem("Active")) {
-                if (selected != nullptr) {
+                if (engine.selectedKey() == kLinkChipKey) {
+                    char age[32];
+                    formatAge(link.ageMs, age, sizeof(age));
+                    if (link.health == LinkHealth::NoData) {
+                        ImGui::Text("No telemetry since connecting (%s).", age);
+                    } else if (link.health == LinkHealth::Off || link.health == LinkHealth::Ok) {
+                        ImGui::TextColored(theme::success(), "Link OK");
+                    } else {
+                        ImGui::Text("No frames from the car for %s.", age);
+                        ImGui::TextWrapped("Every value on screen is the last one received, not current.");
+                    }
+                } else if (selected != nullptr) {
                     char since[32];
                     char age[32];
                     formatClock(selected->sinceMs, since, sizeof(since));
@@ -678,8 +758,10 @@ void drawAlarmStrip(AlarmEngine& engine, ImVec2 size) {
                     ImGui::Text("Since    %s (%s)", since, age);
                     ImGui::TextColored(severityColor(selected->severity), "%s",
                                        selected->severity == AlarmSeverity::Fault ? "fault" : "warn");
-                } else if (chips.empty()) {
+                } else if (chips.empty() && connected && worst == EcuHealth::Ok) {
                     ImGui::TextColored(theme::success(), "All systems nominal");
+                } else if (!connected) {
+                    ImGui::TextColored(theme::mutedFg(), "Not connected to the station.");
                 } else {
                     ImGui::TextUnformatted("Select a chip for details.");
                 }

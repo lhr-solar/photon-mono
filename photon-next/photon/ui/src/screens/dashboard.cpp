@@ -353,6 +353,7 @@ struct DashView {
     Vital packI{};
     Vital packT{};
     Vital busV{};
+    Vital busI{};
     Vital motorT{};
     Vital heatsinkT{};
     Vital driveVel{};
@@ -481,6 +482,7 @@ DashView fillView(UiContext& ui, std::uint8_t heartbeat) {
     d.packI = take("pack_current");
     d.packT = take("pack_avg_temp");
     d.busV = take("mc_bus_voltage");
+    d.busI = take("mc_bus_current");
     d.motorT = take("motor_temp");
     d.heatsinkT = take("inverter_temp");
     d.driveVel = take("drive_vel");
@@ -925,7 +927,11 @@ void drawBattery(const DashView& d, ImVec2 size) {
     ImGui::SameLine(0.0f, gap);
     {
         char aTxt[16];
-        std::snprintf(aTxt, sizeof(aTxt), "%.0f A", static_cast<double>(num(d.packI)));
+        if (d.packI.have && std::isfinite(d.packI.value)) {
+            std::snprintf(aTxt, sizeof(aTxt), "%.0f A", d.packI.value);
+        } else {
+            std::snprintf(aTxt, sizeof(aTxt), "-- A");
+        }
         const float fs = 32.0f;
         ImVec2 pos = ImGui::GetCursorScreenPos();
         const ImVec2 sz = textSize(font, fs, aTxt);
@@ -956,7 +962,7 @@ void drawBattery(const DashView& d, ImVec2 size) {
     std::snprintf(b, sizeof(b), "%.0f \xC2\xB0""C", static_cast<double>(mt));
     kv(col1, col2, col3, "Heatsink", a, theme::foreground(), "Motor Temp", b, mtCol);
     std::snprintf(a, sizeof(a), "%.0f V", static_cast<double>(num(d.busV)));
-    std::snprintf(b, sizeof(b), "%.0f A", static_cast<double>(num(d.packI)));
+    std::snprintf(b, sizeof(b), "%.0f A", static_cast<double>(num(d.busI)));
     kv(col1, col2, col3, "Bus Voltage", a, theme::foreground(), "Bus Current", b, theme::foreground());
     std::snprintf(a, sizeof(a), "%.0f rpm", static_cast<double>(num(d.driveVel)));
     std::snprintf(b, sizeof(b), "%.0f %%", static_cast<double>(unitPct(d.driveCur)));
@@ -1388,7 +1394,7 @@ void drawDebug(DashView& live) {
     ImGui::Separator();
     ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "MOTOR CONTROLLER (MoCo)");
     ImGui::Text(" Vel: %d mph  Bus: %.1fV %.1fA", d.speed, static_cast<double>(num(d.busV)),
-                static_cast<double>(num(d.packI)));
+                static_cast<double>(num(d.busI)));
     ImGui::Text(" Phase: %.1fA (B) %.1fA (C)  BEMF: %.1fV (Q) %.1fV (D)", static_cast<double>(num(d.phaseB)),
                 static_cast<double>(num(d.phaseC)), static_cast<double>(num(d.bemfQ)),
                 static_cast<double>(num(d.bemfD)));

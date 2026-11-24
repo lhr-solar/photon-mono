@@ -218,6 +218,16 @@ public:
     bool videoOn() const { return video.available; }
     const std::vector<LogLine>& logs() const { return logs_; }
 
+    // Live-link clock. The Live cursor follows the newest data, so it freezes
+    // when the car goes quiet and cannot age anything. These stamp the
+    // station's own wall clock each time newer data arrives instead.
+    // liveNowMs(): newest telemetry ts + wall time since it arrived (data
+    // epoch, keeps advancing during a dropout; 0 until telemetry arrives).
+    // dataSilenceMs(): wall time since newer telemetry arrived; negative until
+    // the first sample.
+    double liveNowMs() const;
+    double dataSilenceMs() const;
+
     std::string wsUrl = std::string(defaultWsUrl());
     ServerInfo server;
     std::vector<std::string> features;
@@ -250,9 +260,13 @@ private:
     bool pinned_ = false;
     std::string pinnedRun_;
     double pinnedPlayWallMs_ = 0.0;
+    double newestTelemetryTs_ = 0.0;
+    double telemetryAdvanceWallMs_ = 0.0;
+    double dataAdvanceWallMs_ = 0.0;
 
     void syncRingSeams();
     void addDefaultRings();
+    void resetLinkClock();
 };
 
 }  // namespace photon::ui

@@ -1210,7 +1210,7 @@ CustomView CustomViews::makePitVitalsView() const {
     view.cells.push_back(lineCell("plot-pack-v", "Pack V", ViewRect{0, 0, 6, 2},
                                   namedSource("BPS_Status", "Main_Battery_Voltage", "Pack V"), 300.0f));
     view.cells.push_back(lineCell("plot-pack-i", "Pack I", ViewRect{6, 0, 6, 2},
-                                  namedSource("MC_BusMeasurement", "MC_BusCurrent", "Pack I"), 300.0f));
+                                  namedSource("BPS_Pack_Current", "Main_Battery_Current", "Pack I"), 300.0f));
     view.cells.push_back(lineCell("plot-speed", "Speed", ViewRect{0, 2, 6, 2},
                                   namedSource("MC_VelocityMeasurement", "MC_VehicleVelocity", "Speed"),
                                   300.0f));

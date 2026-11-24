@@ -242,8 +242,13 @@ void App::frame() {
     arena_.maybePrimeHistory(client_);
     const auto tlMode = static_cast<proto::TimelineMode>(arena_.timeline().mode);
     const bool playing = tlMode == proto::TimelineMode::Live || tlMode == proto::TimelineMode::Play;
+    // On Live the cursor follows the newest data and freezes when the car goes
+    // quiet, so ages measured against it never grow. Use the station clock.
+    const bool onLiveTimeline = tlMode == proto::TimelineMode::Live && !arena_.catalogPinned();
+    const double liveNow = onLiveTimeline ? arena_.liveNowMs() : 0.0;
     arena_.alarms().evaluate(arena_, client_.helloOk(), playing,
-                             static_cast<double>(arena_.timeline().cursorMs));
+                             liveNow > 0.0 ? liveNow : static_cast<double>(arena_.timeline().cursorMs));
+    arena_.alarms().updateLink(client_.helloOk(), onLiveTimeline, arena_.dataSilenceMs(), nowMs());
     if (arena_.signalMap().cellsMapped()) {
         arena_.refreshMappedCells();
     } else {
@@ -392,9 +397,15 @@ void App::drawTitlebar(ImVec2 size) {
     }
     const ImVec2 antSz = ImGui::CalcTextSize(antBuf);
     const ImVec2 clockSz = ImGui::CalcTextSize(clock);
+    const bool onLive = static_cast<proto::TimelineMode>(tl.mode) == proto::TimelineMode::Live &&
+                        !arena_.catalogPinned();
+    const LinkStatus& link = arena_.alarms().link();
+    const std::string linkText = onLive ? linkLabel(link) : std::string();
+    const ImVec4 linkColor = link.health == LinkHealth::Stale ? theme::warning() : theme::danger();
+    const ImVec2 linkSz = linkText.empty() ? ImVec2(0.0f, 0.0f) : ImGui::CalcTextSize(linkText.c_str());
     const float themeW = 64.0f;
     const float clusterW = themeW + clusterGap + stateSz.x + clusterGap + sourceSz.x + clusterGap + antSz.x +
-                           clusterGap + clockSz.x;
+                           (linkText.empty() ? 0.0f : clusterGap + linkSz.x) + clusterGap + clockSz.x;
     ImGui::SetCursorScreenPos(ImVec2(p1.x - clusterW - pad.x, p0.y + pad.y));
     ImGui::BeginGroup();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(clusterGap, 0.0f));
@@ -406,6 +417,10 @@ void App::drawTitlebar(ImVec2 size) {
     ImGui::TextColored(theme::primary(), "%s", source.c_str());
     ImGui::SameLine();
     ImGui::TextColored(antenna != nullptr ? theme::success() : theme::mutedFg(), "%s", antBuf);
+    if (!linkText.empty()) {
+        ImGui::SameLine();
+        ImGui::TextColored(linkColor, "%s", linkText.c_str());
+    }
     ImGui::SameLine();
     ImGui::TextUnformatted(clock);
     ImGui::PopStyleVar();

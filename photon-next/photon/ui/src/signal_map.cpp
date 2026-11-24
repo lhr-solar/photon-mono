@@ -15,8 +15,11 @@ namespace {
 // DBC names from assets/dbc/carcan_telemcan.dbc (Message.Signal).
 // pack_soc: no pack SOC in the DBC; derived from Main_Battery_Voltage (legacy
 // 32S Li-ion estimate) or synthetic id 3.
-// pack_current: no Main_Battery_Current in the DBC; closest live current is
-// MC_BusMeasurement.MC_BusCurrent (legacy dashboard "Bus Current").
+// pack_current: BPS-measured pack current only. Not in carcan_telemcan.dbc,
+// so the tile reads "--" on it. HighNoon.dbc has BPS_Pack_Current (0x00A);
+// the 2027 CarCAN spec has BPSPackData.BatteryCurrent. MC_BusCurrent is
+// deliberately NOT a fallback: it ignores the array, so it misreads pack
+// current (e.g. 22 A vs 16 A true, 0 A while charging).
 // cell_* : muxed BPS_*_Aggregate_Arr + BPS_Tap_idx (32 taps), not scalars.
 // array_power: no precomputed power; sum of MPPT A/B/C Vin*Iin.
 // wheel_rpm_rear / dedicated linpot names: not in this DBC (SUS_Data1 per corner).
@@ -25,8 +28,8 @@ constexpr ScalarDef kScalarDefs[] = {
     {"pack_soc", "Pack SOC", "", "%", kSignalSoc, MapScreen::Pit, true, false, true, false, 30.0, 0.0},
     {"pack_voltage", "Pack V", "BPS_Status.Main_Battery_Voltage", "V", 0, MapScreen::Pit, true, false, true,
      true, 90.0, 134.4},
-    {"pack_current", "Pack I", "MC_BusMeasurement.MC_BusCurrent", "A", 0, MapScreen::Pit, true, false, false,
-     false, 0.0, 0.0},
+    {"pack_current", "Pack I", "BPS_Pack_Current.Main_Battery_Current|BPSPackData.BatteryCurrent", "A", 0,
+     MapScreen::Pit, true, false, false, false, 0.0, 0.0},
     {"pack_avg_temp", "Pack T", "BPS_Status.Main_Battery_Avg_Temperature", "C", 0, MapScreen::Pit, false, false,
      false, true, 0.0, 45.0},
     {"bps_state", "BPS", "BPS_Status.BPS_Fault", "", 0, MapScreen::Pit, true, false, false, true, 0.0, 0.0},
@@ -161,6 +164,8 @@ constexpr ScalarDef kScalarDefs[] = {
     {"lws_fault", "LWS", "LWS_Standard.LWS_Fault", "", 0, MapScreen::Dynamics | MapScreen::Dashboard, false, false,
      false, true, 0.0, 0.0},
     {"mc_bus_voltage", "Bus V", "MC_BusMeasurement.MC_BusVoltage", "V", 0, MapScreen::Dashboard, false, false,
+     false, false, 0.0, 0.0},
+    {"mc_bus_current", "Bus I", "MC_BusMeasurement.MC_BusCurrent", "A", 0, MapScreen::Dashboard, false, false,
      false, false, 0.0, 0.0},
     {"drive_vel", "Drive Vel", "MC_DriveCommand.MC_MotorVelocitySetpoint", "rpm", 0, MapScreen::Dashboard, false,
      false, false, false, 0.0, 0.0},
@@ -384,6 +389,7 @@ void SignalMap::reset() {
     for (auto& slot : scalars_) {
         slot.id = 0;
         slot.mapped = false;
+        slot.key.clear();
         slot.unit = slot.def != nullptr ? slot.def->unitHint : "";
         slot.catalogMin = 0.0;
         slot.catalogMax = 0.0;
@@ -409,6 +415,7 @@ void SignalMap::resolve(const std::vector<ctrl::CatalogSignal>& catalog, ClientA
     for (auto& slot : scalars_) {
         slot.id = 0;
         slot.mapped = false;
+        slot.key.clear();
         slot.unit = slot.def->unitHint;
         slot.catalogMin = 0.0;
         slot.catalogMax = 0.0;
@@ -416,7 +423,14 @@ void SignalMap::resolve(const std::vector<ctrl::CatalogSignal>& catalog, ClientA
         if (slot.def->signal[0] == '\0') {
             continue;
         }
-        const auto it = byKey.find(slot.def->signal);
+        auto it = byKey.end();
+        std::string_view rest = slot.def->signal;
+        while (!rest.empty() && it == byKey.end()) {
+            const auto bar = rest.find('|');
+            const std::string candidate(rest.substr(0, bar));
+            rest = bar == std::string_view::npos ? std::string_view{} : rest.substr(bar + 1);
+            it = byKey.find(candidate);
+        }
         if (it == byKey.end()) {
             arena.pushLog(std::string("signal_map miss ") + slot.def->role + " " + slot.def->signal);
             ++misses;
@@ -424,6 +438,7 @@ void SignalMap::resolve(const std::vector<ctrl::CatalogSignal>& catalog, ClientA
         }
         slot.mapped = true;
         slot.id = it->second->id;
+        slot.key = it->first;
         if (!it->second->unit.empty()) {
             slot.unit = it->second->unit;
         }
@@ -481,13 +496,13 @@ void SignalMap::subscribe(Client& client, MapScreen screen) const {
 
 void SignalMap::collectMappedKeys(std::vector<std::string>& keys, MapScreen screen) const {
     for (const auto& slot : scalars_) {
-        if (!slot.mapped || slot.def == nullptr || slot.def->signal == nullptr || slot.def->signal[0] == '\0') {
+        if (!slot.mapped || slot.def == nullptr || slot.key.empty()) {
             continue;
         }
         if (screen != MapScreen::None && !mapOn(slot.def->screens, screen)) {
             continue;
         }
-        keys.emplace_back(slot.def->signal);
+        keys.emplace_back(slot.key);
     }
 }
 
@@ -575,7 +590,7 @@ Vital SignalMap::vital(std::string_view role, const ClientArena& arena) const {
     }
     v.role = slot->def->role;
     v.label = slot->def->label;
-    v.signal = slot->def->signal;
+    v.signal = slot->key.empty() ? slot->def->signal : slot->key.c_str();
     v.unit = slot->unit.c_str();
     v.id = slot->id;
 

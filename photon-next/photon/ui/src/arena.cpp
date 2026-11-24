@@ -113,6 +113,7 @@ void ClientArena::clearTelemetry() {
     timeline_ = proto::TimelineStatus{};
     alarms_.resetRuntime();
     mapsResetPulse_ = true;
+    resetLinkClock();
 }
 
 void ClientArena::ingestTelemetry(std::span<const proto::TelemetryBlock> blocks) {
@@ -140,6 +141,11 @@ void ClientArena::ingestTelemetry(std::span<const proto::TelemetryBlock> blocks)
             if (block.timestamps[i] >= block.timestamps[newest]) {
                 newest = i;
             }
+        }
+        if (block.timestamps[newest] > newestTelemetryTs_) {
+            newestTelemetryTs_ = block.timestamps[newest];
+            telemetryAdvanceWallMs_ = static_cast<double>(wallMs());
+            dataAdvanceWallMs_ = telemetryAdvanceWallMs_;
         }
         auto& dst = it->second;
         if (!dst.hasLatest || block.timestamps[newest] >= dst.latestTs) {
@@ -433,6 +439,7 @@ void ClientArena::pinRun(const ctrl2::Run& run) {
         ring.latest = 0.0;
         ring.latestTs = 0.0;
     }
+    resetLinkClock();
     holdReplayCells();
     pushLog("replay " + run.id);
 }
@@ -452,7 +459,30 @@ void ClientArena::unpinRun() {
     timeline_.maxTimeMs = 0;
     setPreviewCursor(0, false);
     clearVideoFollow();
+    resetLinkClock();
     pushLog("live");
+}
+
+void ClientArena::resetLinkClock() {
+    newestTelemetryTs_ = 0.0;
+    telemetryAdvanceWallMs_ = 0.0;
+    dataAdvanceWallMs_ = 0.0;
+}
+
+double ClientArena::liveNowMs() const {
+    if (!(newestTelemetryTs_ > 0.0)) {
+        return 0.0;
+    }
+    const double since = static_cast<double>(wallMs()) - telemetryAdvanceWallMs_;
+    return newestTelemetryTs_ + (since > 0.0 ? since : 0.0);
+}
+
+double ClientArena::dataSilenceMs() const {
+    if (!(dataAdvanceWallMs_ > 0.0)) {
+        return -1.0;
+    }
+    const double since = static_cast<double>(wallMs()) - dataAdvanceWallMs_;
+    return since > 0.0 ? since : 0.0;
 }
 
 void ClientArena::applyPinnedTimeline(proto::TimelineMode mode, std::uint64_t cursorMs) {
