@@ -28,6 +28,7 @@ void runTilePersistTests();
 void runAnalysisWorkbookTests();
 void runAnalysisOverlayTests();
 void runPlotAxisTests();
+void runChartGridTests();
 void runProtocolV2Tests();
 void runControlV2Tests();
 void runLiveV2Tests();
@@ -590,6 +591,7 @@ int main() {
     runAnalysisWorkbookTests();
     runAnalysisOverlayTests();
     runPlotAxisTests();
+    runChartGridTests();
     runProtocolV2Tests();
     runControlV2Tests();
     runLiveV2Tests();

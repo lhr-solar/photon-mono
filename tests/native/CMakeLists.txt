@@ -18,6 +18,7 @@ add_executable(photon-tests
     test_analysis_workbook.cpp
     test_analysis_overlay.cpp
     test_plot_axis.cpp
+    test_chart_grid.cpp
     test_tile_persist.cpp
     test_video.cpp
     test_video_index.cpp
