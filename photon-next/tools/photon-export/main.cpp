@@ -188,7 +188,9 @@ int dumpSession(const photon::tsdb::Store& store, const std::vector<std::uint32_
             return 1;
         }
         notRaw += sink.notRaw;
-        std::sort(sink.rows.begin(), sink.rows.end(), [](const DumpRow& x, const DumpRow& y) {
+        // Stable: samples of one signal at the same ms keep their order, which is
+        // the order their frames arrived in, so the importer can pair them up again.
+        std::stable_sort(sink.rows.begin(), sink.rows.end(), [](const DumpRow& x, const DumpRow& y) {
             return x.t != y.t ? x.t < y.t : x.id < y.id;
         });
         for (const auto& r : sink.rows) {

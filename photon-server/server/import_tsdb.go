@@ -56,12 +56,35 @@ type importTarget struct {
 }
 
 // importMessage is a message's state while one time's values are gathered.
+// The old store stamped every frame of a CANP batch with the batch's
+// millisecond, so one time can hold several frames of a message: the k-th
+// value of a signal at that time belongs to the k-th frame, since the dump
+// keeps each signal's values in the order they arrived.
 type importMessage struct {
 	layout  *frameLayout
-	vals    []fieldValue // parallel to layout.fields
+	frames  []importFrame // the frames at the current time; only [:n] are in use
+	n       int
+	count   []int // values seen at the current time, per field; the selector is last
 	touched bool
-	sel     uint64
-	hasSel  bool
+}
+
+// importFrame is one frame being rebuilt: its values, parallel to layout.fields,
+// and its mux selector when the old store had it.
+type importFrame struct {
+	vals   []fieldValue
+	sel    uint64
+	hasSel bool
+}
+
+// frame returns the k-th frame at the current time, adding frames as needed.
+func (im *importMessage) frame(k int) *importFrame {
+	for len(im.frames) <= k {
+		im.frames = append(im.frames, importFrame{vals: make([]fieldValue, len(im.layout.fields))})
+	}
+	if k >= im.n {
+		im.n = k + 1
+	}
+	return &im.frames[k]
 }
 
 // importResult is what importing one dump wrote.
@@ -267,7 +290,7 @@ func importDump(r *bufio.Reader, catalog *dbc.Catalog, sink lineSink, rev int64)
 		im := msgs[m.ID]
 		if im == nil {
 			l := layouts[m.ID]
-			im = &importMessage{layout: l, vals: make([]fieldValue, len(l.fields))}
+			im = &importMessage{layout: l, count: make([]int, len(l.fields)+1)}
 			msgs[m.ID] = im
 		}
 		t := importTarget{msg: im, field: -2}
@@ -329,28 +352,35 @@ func importDump(r *bufio.Reader, catalog *dbc.Catalog, sink lineSink, rev int64)
 	emit := func(t int64) {
 		tNS := t * nsPerMs
 		for _, im := range touched {
-			page := int16(-1)
-			hasTap := false
-			var tap uint64
-			if im.hasSel {
-				page, tap, hasTap = int16(im.sel), im.sel, true
-			} else {
-				for i := range im.vals {
-					if im.vals[i].Set && im.layout.fields[i].sig.Mux >= 0 {
-						page = im.layout.fields[i].sig.Mux
-						tap, hasTap = uint64(page), true
-						break
+			for k := 0; k < im.n; k++ {
+				f := &im.frames[k]
+				page := int16(-1)
+				hasTap := false
+				var tap uint64
+				if f.hasSel {
+					page, tap, hasTap = int16(f.sel), f.sel, true
+				} else {
+					for i := range f.vals {
+						if f.vals[i].Set && im.layout.fields[i].sig.Mux >= 0 {
+							page = im.layout.fields[i].sig.Mux
+							tap, hasTap = uint64(page), true
+							break
+						}
 					}
 				}
-			}
-			for i := range im.vals {
-				if im.vals[i].Set && im.layout.fields[i].sig.Mux >= 0 && im.layout.fields[i].sig.Mux != page {
-					res.OtherPage++
+				for i := range f.vals {
+					if f.vals[i].Set && im.layout.fields[i].sig.Mux >= 0 && im.layout.fields[i].sig.Mux != page {
+						res.OtherPage++
+					}
 				}
+				// Frames of one time go 1 ns apart (frameLayout.bump), as live ones do.
+				s.appendValues(im.layout, page, hasTap, tap, f.vals, tNS)
+				clear(f.vals)
+				f.hasSel = false
 			}
-			s.appendValues(im.layout, page, hasTap, tap, im.vals, tNS)
-			clear(im.vals)
-			im.touched, im.hasSel = false, false
+			im.n = 0
+			clear(im.count)
+			im.touched = false
 		}
 		touched = touched[:0]
 		if s.n >= importFlushRows {
@@ -373,10 +403,16 @@ func importDump(r *bufio.Reader, catalog *dbc.Catalog, sink lineSink, rev int64)
 				im.touched = true
 				touched = append(touched, im)
 			}
+			slot := t.field
+			if slot == -1 {
+				slot = len(im.count) - 1
+			}
+			f := im.frame(im.count[slot])
+			im.count[slot]++
 			if t.field == -1 {
-				im.sel, im.hasSel = uint64(pending.raw), true
+				f.sel, f.hasSel = uint64(pending.raw), true
 			} else {
-				im.vals[t.field] = importValue(t, pending.raw, pending.value)
+				f.vals[t.field] = importValue(t, pending.raw, pending.value)
 			}
 		}
 		if !readRow() {

@@ -202,3 +202,33 @@ func TestImportTSDBRejectsATruncatedDump(t *testing.T) {
 		t.Fatal("a cut dump was accepted")
 	}
 }
+
+func TestImportTSDBRebuildsSeveralFramesAtOneMillisecond(t *testing.T) {
+	cat := importTestCatalog(t)
+	t0 := uint64(time.Date(2026, 7, 19, 1, 8, 30, 0, time.UTC).UnixMilli())
+	sigs := []dumpSig{
+		{id: 1, factor: 1, message: "Plain", name: "Zeta"},
+		{id: 2, factor: 1, message: "Plain", name: "Alpha"},
+	}
+	// Three frames of one batch, all stamped t0: the dump lists each signal's
+	// values in arrival order, Zeta's first since its id is lower.
+	rows := []dumpSample{
+		{id: 1, t: t0, raw: 1, value: 1}, {id: 1, t: t0, raw: 2, value: 2}, {id: 1, t: t0, raw: 3, value: 3},
+		{id: 2, t: t0, raw: -1, value: -1}, {id: 2, t: t0, raw: -2, value: -2},
+	}
+	sink := &recordSink{}
+	res, err := importDump(bufio.NewReader(bytes.NewReader(buildDump("x", t0, sigs, rows))), cat, sink, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := int64(t0) * 1_000_000
+	want := []string{
+		"frame,session=" + res.SID + ",msg=Plain Alpha=-1i,Zeta=1i " + strconv.FormatInt(ns, 10),
+		"frame,session=" + res.SID + ",msg=Plain Alpha=-2i,Zeta=2i " + strconv.FormatInt(ns+1, 10),
+		"frame,session=" + res.SID + ",msg=Plain Zeta=3i " + strconv.FormatInt(ns+2, 10),
+	}
+	got := frameRows(sink.lines(t))
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("frame rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
