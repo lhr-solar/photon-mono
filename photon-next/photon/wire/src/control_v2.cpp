@@ -381,6 +381,17 @@ json::Object toJson(const Pong& m) {
     return obj;
 }
 
+json::Object toJson(const ExportTicketRequest&) {
+    return head("export_ticket_request");
+}
+
+json::Object toJson(const ExportTicket& m) {
+    auto obj = head("export_ticket");
+    obj.emplace("ticket", json::Value(m.ticket));
+    obj.emplace("ttl_ms", json::Value(m.ttlMs));
+    return obj;
+}
+
 json::Object toJson(const Error& m) {
     auto obj = head("error");
     obj.emplace("code", json::Value(m.code));
@@ -531,6 +542,13 @@ Pong readPong(const Fields& f) {
     return m;
 }
 
+ExportTicket readExportTicket(const Fields& f) {
+    ExportTicket m;
+    f.text("ticket", m.ticket);
+    f.integer("ttl_ms", m.ttlMs);
+    return m;
+}
+
 Error readError(const Fields& f) {
     Error m;
     f.text("code", m.code);
@@ -620,6 +638,12 @@ std::optional<Message> parse(std::string_view text, std::string* error) {
     }
     if (type == "pong") {
         return accept(readPong(f), fieldError, error);
+    }
+    if (type == "export_ticket_request") {
+        return accept(ExportTicketRequest{}, fieldError, error);
+    }
+    if (type == "export_ticket") {
+        return accept(readExportTicket(f), fieldError, error);
     }
     if (type == "error") {
         return accept(readError(f), fieldError, error);

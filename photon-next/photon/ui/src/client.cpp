@@ -459,6 +459,26 @@ void Client::sendPing(double nowMs) {
     send(ctrl2::Ping{wallNs() / 1000000});
 }
 
+namespace {
+
+// The HTTP base of the server a WebSocket URL points at: ws://h:p/v2 -> http://h:p.
+std::string httpBase(const std::string& wsUrl) {
+    std::string base = wsUrl;
+    if (base.rfind("wss://", 0) == 0) {
+        base = "https://" + base.substr(6);
+    } else if (base.rfind("ws://", 0) == 0) {
+        base = "http://" + base.substr(5);
+    }
+    const auto scheme = base.find("://");
+    const auto path = base.find('/', scheme == std::string::npos ? 0 : scheme + 3);
+    if (path != std::string::npos) {
+        base.resize(path);
+    }
+    return base;
+}
+
+}  // namespace
+
 void Client::handleText(std::string_view text) {
     std::string error;
     auto parsed = ctrl2::parse(text, &error);
@@ -477,6 +497,9 @@ void Client::handleText(std::string_view text) {
         send(ctrl2::Pong{ping->tMs});
     } else if (const auto* err = std::get_if<ctrl2::Error>(&msg)) {
         arena_.pushLog(err->code + ": " + err->message, true);
+        if (err->code == "history_off") {
+            pendingExport_.clear();
+        }
         if (err->code == "video" || err->code.starts_with("bad_video")) {
             noteVideoError(videoSession_, nowMs_);
         }
@@ -484,6 +507,11 @@ void Client::handleText(std::string_view text) {
         handleTileError(tileErr->qid, tileErr->message);
     } else if (const auto* status = std::get_if<ctrl2::VideoStatus>(&msg)) {
         applyVideoStatus(*status);
+    } else if (const auto* ticket = std::get_if<ctrl2::ExportTicket>(&msg)) {
+        if (!pendingExport_.empty() && !ticket->ticket.empty()) {
+            readyExport_ = httpBase(url_) + "/export.csv?" + pendingExport_ + "&ticket=" + ticket->ticket;
+            pendingExport_.clear();
+        }
     }
     // Pongs only confirm the socket is alive.
 }
@@ -755,6 +783,20 @@ void Client::commitInterest() {
 
 void Client::requestRuns() {
     send(ctrl2::RunsList{});
+}
+
+void Client::requestExport(std::string query) {
+    if (!helloOk()) {
+        arena_.pushLog("CSV export needs a connection to the server", true);
+        return;
+    }
+    pendingExport_ = std::move(query);
+    readyExport_.clear();
+    send(ctrl2::ExportTicketRequest{});
+}
+
+std::string Client::takeExportUrl() {
+    return std::exchange(readyExport_, std::string());
 }
 
 void Client::requestTile(std::uint32_t queryId, const std::string& runId, std::uint32_t signalId, int level,

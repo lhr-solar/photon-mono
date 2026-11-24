@@ -337,7 +337,7 @@ void App::drawShell() {
     const ImVec2 rest = ImGui::GetContentRegionAvail();
     UiContext ctx{arena_, client_};
     ImGui::SetCursorScreenPos(ImGui::GetCursorScreenPos());
-    logDrawer_.draw(rest, arena_);
+    logDrawer_.draw(ctx, rest);
     const float drawerW = logDrawer_.occupiedWidth();
     ImGui::SetCursorPos(ImVec2(drawerW, barH + alarmH));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, theme::kContentWindowPadding);
@@ -349,10 +349,11 @@ void App::drawShell() {
     }
     finishMaps3dFrame();
     ImGui::EndChild();
+    logDrawer_.drawExportPopup(ctx);
     ImGui::End();
     const bool popupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
     setMaps3dInteractive(!popupOpen);
-    if (mapsOverlayHoldOff()) {
+    if (logDrawer_.exportDialogOpen() || mapsOverlayHoldOff()) {
         hideMaps3d();
     }
 }

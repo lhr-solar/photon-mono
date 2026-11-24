@@ -181,6 +181,12 @@ void testRoundTripEveryAlternative() {
 
     expectRoundTrip(c2::Pong{});
 
+    expectRoundTrip(c2::ExportTicketRequest{});
+    c2::ExportTicket ticket;
+    ticket.ticket = "0123456789abcdef0123456789abcdef";
+    ticket.ttlMs = 60000;
+    expectRoundTrip(ticket);
+
     c2::Error error;
     error.code = "protocol";
     error.message = "protocol 2 required";
@@ -198,6 +204,7 @@ void testExactJsonText() {
     CHECK(c2::serialize(hello) == R"({"client":"c","protocol":2,"token":"","type":"hello"})");
     CHECK(c2::serialize(c2::Subscribe{}) == R"({"signals":[],"type":"subscribe"})");
     CHECK(c2::serialize(c2::RunsList{}) == R"({"type":"runs_list"})");
+    CHECK(c2::serialize(c2::ExportTicketRequest{}) == R"({"type":"export_ticket_request"})");
     CHECK(c2::serialize(c2::Runs{}) == R"({"runs":[],"type":"runs"})");
 
     c2::Ping ping;

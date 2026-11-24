@@ -141,6 +141,15 @@ struct Pong {
     std::int64_t tMs = 0;
 };
 
+// C -> S. Asks for a ticket for GET /export.csv.
+struct ExportTicketRequest {};
+
+// S -> C. One use of /export.csv, within ttlMs.
+struct ExportTicket {
+    std::string ticket;
+    std::int64_t ttlMs = 0;
+};
+
 // S -> C.
 struct Error {
     std::string code;
@@ -148,7 +157,8 @@ struct Error {
 };
 
 using Message = std::variant<Hello, HelloAck, Catalog, Subscribe, RunsList, Runs, TileRequest, TileCancel,
-                             TileError, VideoSubscribe, VideoSeek, VideoStatus, Ping, Pong, Error>;
+                             TileError, VideoSubscribe, VideoSeek, VideoStatus, Ping, Pong, ExportTicketRequest,
+                             ExportTicket, Error>;
 
 std::string serialize(const Message& msg);
 // parse returns nullopt for text that is not a JSON object, has no known "type",

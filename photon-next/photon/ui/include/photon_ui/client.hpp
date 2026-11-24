@@ -58,6 +58,12 @@ public:
     const std::unordered_set<std::uint32_t>& subscribed() const { return subscribed_; }
 
     void requestRuns();
+    // CSV export. query is the /export.csv query without its ticket
+    // ("session=...&level=...&sig=..."). The server is asked for a one-time ticket;
+    // takeExportUrl gives the full download URL once, after it arrives.
+    void requestExport(std::string query);
+    std::string takeExportUrl();
+    bool exportPending() const { return !pendingExport_.empty(); }
     // Tile requests (HistoryIO). They go out through TileRequestQueue: at most 24 in
     // flight, visible tiles first. Nothing is sent before hello_ack.
     void requestTile(std::uint32_t queryId, const std::string& runId, std::uint32_t signalId, int level,
@@ -115,6 +121,8 @@ private:
     std::unordered_map<std::uint32_t, double> tileSentMs_;  // sent tile requests, by qid
     VideoSession videoSession_;   // the video stream asked for, and what is awaited
     VideoAssembler videoAssembler_;
+    std::string pendingExport_;  // query waiting for its export ticket
+    std::string readyExport_;    // download URL with its ticket, until taken
 
     void attachCallbacks();
     void scheduleReconnect(double nowMs);
