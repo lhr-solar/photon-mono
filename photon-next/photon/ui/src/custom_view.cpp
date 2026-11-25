@@ -1756,9 +1756,17 @@ static void clampWindowToRun(UiContext& ui, double& xmin, double& xmax) {
     if (runMin <= 0.0 || xmin >= runMin) {
         return;
     }
+    // The window keeps its length: what would fall before the run shows the run
+    // after the playhead instead, up to the whole run. Pinning the right edge to
+    // the playhead early in a run capped how far the plots could zoom out.
+    const auto runMax = static_cast<double>(ui.arena.tiles().runMaxMs());
     constexpr double kMinWindowMs = 5000.0;
+    const double span = std::max(xmax - xmin, kMinWindowMs);
     xmin = runMin;
-    xmax = std::max(xmax, runMin + kMinWindowMs);
+    xmax = runMin + span;
+    if (runMax > runMin) {
+        xmax = std::min(xmax, std::max(runMax, runMin + kMinWindowMs));
+    }
 }
 
 void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index) {
