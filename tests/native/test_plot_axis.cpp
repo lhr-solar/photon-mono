@@ -458,5 +458,19 @@ void runPlotAxisTests() {
         CHECK(hi < 20.0);
         CHECK(lo <= 4.0);
         CHECK(hi >= 4.0);
+
+        // A real peak (a few samples of high current) stays in view.
+        std::vector<double> amps(60, 0.0);
+        for (int k = 20; k < 24; ++k) {
+            amps[static_cast<std::size_t>(k)] = 38.0;
+        }
+        amps[45] = -241.0;  // a one-sample glitch does not stretch the axis
+        lo = 0.0;
+        hi = 1.0;
+        have = false;
+        extendYFromLine(amps, lo, hi, have);
+        CHECK(have);
+        CHECK(hi >= 38.0);
+        CHECK(lo > -1.0);
     }
 }

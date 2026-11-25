@@ -137,19 +137,13 @@ inline void squareEqualLimits(double& x0, double& x1, double& y0, double& y1) {
     y1 = cy + h;
 }
 
-// Axis range from the line that is drawn. A few spikes, and the bucket
-// min/max around a one-second point, must not stretch the scale.
+// Axis range from the line that is drawn: all of it, peaks included, except
+// spikes one sample wide. A sensor glitch is a single sample far from both
+// neighbours; a real peak (a burst of current, a temperature rise) lasts longer.
+// Each value is replaced by the median of itself and its two neighbours, which
+// removes one-sample spikes and keeps anything two samples wide or more. NaNs
+// (line breaks) split the line, and short runs are taken as they are.
 inline void extendYFromLine(const std::vector<double>& y, double& lo, double& hi, bool& have) {
-    std::vector<double> values;
-    values.reserve(y.size());
-    for (double v : y) {
-        if (std::isfinite(v)) {
-            values.push_back(v);
-        }
-    }
-    if (values.empty()) {
-        return;
-    }
     auto consider = [&](double v) {
         if (!have) {
             lo = v;
@@ -160,16 +154,31 @@ inline void extendYFromLine(const std::vector<double>& y, double& lo, double& hi
         lo = std::min(lo, v);
         hi = std::max(hi, v);
     };
-    if (values.size() < 8) {
-        for (double v : values) {
-            consider(v);
+    std::size_t i = 0;
+    while (i < y.size()) {
+        if (!std::isfinite(y[i])) {
+            ++i;
+            continue;
         }
-        return;
+        std::size_t end = i;
+        while (end < y.size() && std::isfinite(y[end])) {
+            ++end;
+        }
+        const std::size_t n = end - i;
+        if (n < 3) {
+            for (std::size_t k = i; k < end; ++k) {
+                consider(y[k]);
+            }
+        } else {
+            for (std::size_t k = i; k < end; ++k) {
+                const double a = y[k == i ? k : k - 1];
+                const double b = y[k];
+                const double c = y[k + 1 == end ? k : k + 1];
+                consider(std::max(std::min(a, b), std::min(std::max(a, b), c)));
+            }
+        }
+        i = end;
     }
-    std::sort(values.begin(), values.end());
-    const std::size_t skip = std::max<std::size_t>(1, values.size() / 20);
-    consider(values[skip]);
-    consider(values[values.size() - 1 - skip]);
 }
 
 inline void extendYFromPlot(const PlotArrays& hist, double& lo, double& hi, bool& have) {
