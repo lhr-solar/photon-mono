@@ -137,13 +137,46 @@ inline void squareEqualLimits(double& x0, double& x1, double& y0, double& y1) {
     y1 = cy + h;
 }
 
+inline void extendYFromLineMedian(const std::vector<double>& y, double& lo, double& hi, bool& have);
+
 // Axis range from the line that is drawn: all of it, peaks included, except
 // spikes one sample wide. A sensor glitch is a single sample far from both
 // neighbours; a real peak (a burst of current, a temperature rise) lasts longer.
 // Each value is replaced by the median of itself and its two neighbours, which
 // removes one-sample spikes and keeps anything two samples wide or more. NaNs
 // (line breaks) split the line, and short runs are taken as they are.
+//
+// A signal that flips between two levels sample by sample (Pack V jumping
+// between 99.9 and 122.8 V) has no two neighbours alike, so the median keeps
+// only one level; the range of all values but the top and bottom 1% is taken
+// too, and the axis covers both.
 inline void extendYFromLine(const std::vector<double>& y, double& lo, double& hi, bool& have) {
+    std::vector<double> all;
+    all.reserve(y.size());
+    for (double v : y) {
+        if (std::isfinite(v)) {
+            all.push_back(v);
+        }
+    }
+    if (all.size() >= 8) {
+        std::sort(all.begin(), all.end());
+        const std::size_t skip = std::max<std::size_t>(1, all.size() / 100);
+        const double tlo = all[skip];
+        const double thi = all[all.size() - 1 - skip];
+        if (!have) {
+            lo = tlo;
+            hi = thi;
+            have = true;
+        } else {
+            lo = std::min(lo, tlo);
+            hi = std::max(hi, thi);
+        }
+    }
+    extendYFromLineMedian(y, lo, hi, have);
+}
+
+// The median-of-three part of extendYFromLine.
+inline void extendYFromLineMedian(const std::vector<double>& y, double& lo, double& hi, bool& have) {
     auto consider = [&](double v) {
         if (!have) {
             lo = v;

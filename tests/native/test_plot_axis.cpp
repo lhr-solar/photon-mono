@@ -472,5 +472,17 @@ void runPlotAxisTests() {
         CHECK(have);
         CHECK(hi >= 38.0);
         CHECK(lo > -1.0);
+
+        // A signal flipping between two levels each sample keeps both in view.
+        std::vector<double> volts;
+        for (int k = 0; k < 80; ++k) {
+            volts.push_back(k % 2 == 0 ? 99.94 : 122.77);
+        }
+        lo = 0.0;
+        hi = 1.0;
+        have = false;
+        extendYFromLine(volts, lo, hi, have);
+        CHECK(have);
+        CHECK(lo <= 99.94 && hi >= 122.77);
     }
 }
