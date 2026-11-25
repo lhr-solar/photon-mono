@@ -2460,8 +2460,18 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                     ImGui::GetIO().MouseWheel = 0.0f;
                     ImGui::GetIO().MouseWheelH = 0.0f;
                 } else if (plotWheelIsValueZoom()) {
-                    const double factor = ImGui::GetIO().MouseWheel > 0.0f ? 0.5 : 2.0;
+                    // Ctrl+Alt+wheel zooms both axes around the pointer: the values
+                    // under it and the time window, by the same step.
+                    const double factor = plotWheelZoomFactor(ImGui::GetIO().MouseWheel);
                     scaleSharedValue(active(), index, ImPlot::GetPlotMousePos().y, true, factor);
+                    double lo = axisLo;
+                    double hi = axisHi;
+                    if (!(hi > lo)) {
+                        hi = xmax;
+                        lo = xmin;
+                    }
+                    scaleSharedWindow(active(), clampToPlotAxis(mouseT, lo, hi), lo, hi, factor, true,
+                                      replayRunMinMs(ui), replayRunMaxMs(ui));
                     touchDirty();
                     ImGui::GetIO().MouseWheel = 0.0f;
                     ImGui::GetIO().MouseWheelH = 0.0f;

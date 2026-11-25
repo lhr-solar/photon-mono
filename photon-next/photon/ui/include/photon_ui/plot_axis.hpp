@@ -169,7 +169,8 @@ inline bool plotWheelIsZoom() {
 }
 
 
-// Alt+wheel zooms the value axis. Shift stays the time scrub.
+// Ctrl+Alt+wheel zooms both axes (values and time) around the pointer. Ctrl
+// alone zooms time only; Ctrl+Shift scrubs.
 inline bool plotWheelIsValueZoom() {
     const ImGuiIO& io = ImGui::GetIO();
     return io.KeyCtrl && io.KeyAlt && !io.KeyShift && std::fabs(io.MouseWheel) > 0.0f && std::fabs(io.MouseWheelH) < 0.01f;
