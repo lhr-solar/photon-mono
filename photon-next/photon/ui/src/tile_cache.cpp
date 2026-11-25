@@ -469,6 +469,22 @@ void TileCache::requestWindow(HistoryIO& io, std::span<const std::uint32_t> sign
     }
 }
 
+void TileCache::prefetchAhead(HistoryIO& io, std::span<const std::uint32_t> signalIds, std::uint64_t fromMs,
+                              std::uint64_t toMs, std::uint32_t pixels) {
+    if (!levels_.valid() || runId_.empty() || toMs < fromMs) {
+        return;
+    }
+    const int level = levels_.chooseLevel(toMs - fromMs, pixels);
+    const std::int64_t span = levels_.spanMs(level);
+    const std::int64_t i1 = levels_.indexOf(level, toMs);
+    if (static_cast<std::int64_t>(toMs) - i1 * span <= span / 2) {
+        return;
+    }
+    for (const std::uint32_t id : signalIds) {
+        want(io, id, level, i1 + 1, false);
+    }
+}
+
 void TileCache::cursorTiles(HistoryIO& io, std::span<const std::uint32_t> signalIds, std::uint64_t cursorMs,
                             bool urgent) {
     if (!levels_.valid() || runId_.empty()) {

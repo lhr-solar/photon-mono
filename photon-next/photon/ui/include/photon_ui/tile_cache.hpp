@@ -127,6 +127,11 @@ public:
     void updateRingOldest(std::uint32_t signalId, std::uint64_t oldestMs);
     void clearRingOldest() { ringOldest_.clear(); }
 
+    // Playback moves the window forward: once its end is past the middle of its
+    // tile, the next tile is queued (not urgent), so it is there before the
+    // window reaches it instead of the plot going blank while it loads.
+    void prefetchAhead(HistoryIO& io, std::span<const std::uint32_t> signalIds, std::uint64_t fromMs,
+                       std::uint64_t toMs, std::uint32_t pixels);
     // Requests the tiles covering [fromMs, toMs] at the level that fits pixels
     // (chooseLevel). Nothing is sent while dragging. urgent false queues them
     // behind the urgent requests, for history nobody is looking at yet.
