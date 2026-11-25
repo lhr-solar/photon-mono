@@ -1581,6 +1581,9 @@ void CustomViews::drawPicker(UiContext& ui) {
             bool autoY = !cell->yLocked;
             if (ImGui::Checkbox("Auto Y", &autoY)) {
                 cell->yLocked = !autoY;
+                if (autoY) {
+                    cell->yUser = false;  // back to fitting the data
+                }
                 markDirty();
             }
             if (ImGui::IsItemHovered()) {
@@ -2156,6 +2159,14 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             }
         }
 
+        // Auto Y off holds the range the data had, as a value zoom: the axis can
+        // still be dragged and zoomed, and stays on the data. Left as it was, a
+        // locked axis froze wherever ImPlot had it, data or not.
+        if (cell.yLocked && !cell.yUser && cell.yFitHi > cell.yFitLo) {
+            cell.yUser = true;
+            cell.yUserLo = cell.yFitLo;
+            cell.yUserHi = cell.yFitHi;
+        }
         // A value zoom stays on the data (see limitValueZoom), whether it came
         // from the wheel or a drag; with no data ever fitted it is dropped.
         if (cell.yUser && !limitValueZoom(cell.yFitLo, cell.yFitHi, cell.yUserLo, cell.yUserHi)) {
