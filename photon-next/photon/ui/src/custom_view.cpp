@@ -1725,6 +1725,22 @@ void CustomViews::drawPicker(UiContext& ui) {
     ImGui::PopStyleVar(2);
 }
 
+// In replay, a window that reaches back before the run's first sample starts at
+// it instead (still ending at the playhead), so a run just opened fills the plot
+// rather than showing minutes from before it began. At least 5 s are shown.
+static void clampWindowToRun(UiContext& ui, double& xmin, double& xmax) {
+    if (!ui.arena.catalogPinned()) {
+        return;
+    }
+    const auto runMin = static_cast<double>(ui.arena.tiles().runMinMs());
+    if (runMin <= 0.0 || xmin >= runMin) {
+        return;
+    }
+    constexpr double kMinWindowMs = 5000.0;
+    xmin = runMin;
+    xmax = std::max(xmax, runMin + kMinWindowMs);
+}
+
 void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index) {
     const bool selected = index == selectedCell_;
     ImGui::PushID(index);
@@ -1918,6 +1934,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             xmax = static_cast<double>(cursorMs);
         }
         double xmin = xmax - static_cast<double>(cell.timeWindowSec) * 1000.0;
+        clampWindowToRun(ui, xmin, xmax);
         if (cell.freeze && cell.viewMaxMs > cell.viewMinMs) {
             xmin = cell.viewMinMs;
             xmax = cell.viewMaxMs;
@@ -1991,6 +2008,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             xmax = static_cast<double>(cursorMs);
         }
         double xmin = xmax - static_cast<double>(cell.timeWindowSec) * 1000.0;
+        clampWindowToRun(ui, xmin, xmax);
         if (cell.freeze && cell.viewMaxMs > cell.viewMinMs) {
             xmin = cell.viewMinMs;
             xmax = cell.viewMaxMs;
