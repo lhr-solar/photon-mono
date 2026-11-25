@@ -158,3 +158,49 @@ func TestCANDecoderCountsFrames(t *testing.T) {
 		t.Errorf("canStats not published: frames %d → %d", before, canStats.frames.Load())
 	}
 }
+
+// The old sender sometimes ended a batch early and began the next one in its
+// place, so its header promises more frames than come before the next header. The
+// whole frames before the cut are kept, and the next batch is read too, instead of
+// losing the rest of the buffer.
+func TestWalkCANP3KeepsFramesOfACutShortBatch(t *testing.T) {
+	full := canp3Batch(1_000,
+		canpTestFrame{id: 0x101, data: []byte{1}},
+		canpTestFrame{id: 0x102, data: []byte{2}},
+		canpTestFrame{id: 0x103, data: []byte{3}},
+	)
+	// Cut after the first frame and half of the second.
+	cut := full[:canpHeaderSize+canpRecordSize+10]
+	next := canp3Batch(2_000, canpTestFrame{id: 0x201, data: []byte{9}}, canpTestFrame{id: 0x202, data: []byte{8}})
+	buf := append(append([]byte{}, cut...), next...)
+
+	var ids []uint32
+	repairs := walkCANP3(buf, func(id uint32, _ string, _ []byte, _ int64) { ids = append(ids, id) })
+	if len(ids) != 3 || ids[0] != 0x101 || ids[1] != 0x201 || ids[2] != 0x202 {
+		t.Fatalf("frames %#x, want 0x101 then the next batch's 0x201, 0x202", ids)
+	}
+	if repairs != 1 {
+		t.Fatalf("repairs = %d, want 1", repairs)
+	}
+}
+
+// Bytes that are not a batch header are skipped up to the next header.
+func TestWalkCANP3SkipsStrayBytesToTheNextHeader(t *testing.T) {
+	buf := append([]byte{0xde, 0xad, 0xbe, 0xef, 0x00, 0x01, 0x02}, canp3Batch(5, canpTestFrame{id: 0x77, data: []byte{7}})...)
+	got := walk(buf)
+	if len(got) != 1 || got[0].id != 0x77 {
+		t.Fatalf("got %+v, want the one frame after the stray bytes", got)
+	}
+	if got := walk([]byte("no batch here at all, just bytes")); len(got) != 0 {
+		t.Fatalf("got %+v from bytes with no header", got)
+	}
+}
+
+// A buffer that ends inside a batch keeps the batch's whole frames.
+func TestWalkCANP3KeepsWholeFramesWhenTheBufferEndsInABatch(t *testing.T) {
+	b := canp3Batch(5, canpTestFrame{id: 0x1, data: []byte{1}}, canpTestFrame{id: 0x2, data: []byte{2}})
+	got := walk(b[:len(b)-5])
+	if len(got) != 1 || got[0].id != 0x1 {
+		t.Fatalf("got %+v, want the first frame only", got)
+	}
+}

@@ -22,6 +22,7 @@ type canDecoder struct {
 	emit     func(id uint32, bus string, data []byte, tNS int64) // goodClock, bound once
 	maxNS    int64                                               // latest frame time accepted in this buffer
 	badClock uint64                                              // frames dropped for a bad car clock
+	repaired uint64                                              // cut-short batches and stray bytes walked past
 
 	// can0Bit is set when the DBC marks can0 messages with bit 12, as the
 	// HighNoon 2026 DBC does; the decoder then puts the bit back on can0 frames.
@@ -84,7 +85,12 @@ func (c *canDecoder) decode(buf []byte) {
 // buffer was written, so replayed frames get the same check as live ones.
 func (c *canDecoder) decodeAt(buf []byte, now time.Time) {
 	c.maxNS = now.Add(frameMaxFuture).UnixNano()
-	walkCANP3(buf, c.emit)
+	if n := walkCANP3(buf, c.emit); n > 0 {
+		if c.repaired == 0 {
+			log.Printf("[photon-server] CAN decode: repaired a cut-short batch or skipped stray bytes; the whole frames are kept (counted from here on)")
+		}
+		c.repaired += uint64(n)
+	}
 	if c.session != nil {
 		c.session.flush()
 	}
@@ -253,16 +259,38 @@ const (
 // The v3 sender marks can0 by setting bit 12 of a standard ID, and sets bit 31
 // on extended IDs, which say nothing of their bus. Each record's dt[0] is its
 // age in milliseconds before the batch timestamp.
-func walkCANP3(buf []byte, emit func(id uint32, bus string, data []byte, tNS int64)) {
+//
+// canpReader submits whole batches, but stored records from before it cut short
+// batches (the old sender sometimes ended a batch early and began the next one in
+// its place) hold batches that end where another header starts, and the odd run of
+// bytes that is no batch at all. A cut-short batch keeps the whole frames before
+// the next header, and bytes that are not a header are skipped up to the next one,
+// so one bad batch does not lose the rest of the buffer. It returns how many such
+// repairs it made.
+func walkCANP3(buf []byte, emit func(id uint32, bus string, data []byte, tNS int64)) (repairs int) {
 	for len(buf) >= canpHeaderSize {
 		n, err := batchLength(buf)
-		if err != nil || n > len(buf) {
-			// canpReader only submits whole batches; anything else is a bug upstream.
-			log.Printf("[photon-server] CAN decode: malformed batch in a submitted buffer (%d bytes left)", len(buf))
-			return
+		if err != nil {
+			// Not at a header: go on at the next one, if any.
+			repairs++
+			k := cutShortAt(buf)
+			if k <= 0 {
+				return repairs
+			}
+			buf = buf[k:]
+			continue
+		}
+		end := min(n, len(buf))
+		if cut := cutShortAt(buf[:end]); cut > 0 {
+			// Cut short: another batch starts inside this one.
+			repairs++
+			end = cut
+		} else if n > len(buf) {
+			// The buffer ends inside the batch: keep its whole frames.
+			repairs++
 		}
 		tsMS := binary.BigEndian.Uint64(buf[12:20])
-		for rec := buf[canpHeaderSize:n]; len(rec) >= canpRecordSize; rec = rec[canpRecordSize:] {
+		for rec := buf[canpHeaderSize:end]; len(rec) >= canpRecordSize; rec = rec[canpRecordSize:] {
 			id := binary.BigEndian.Uint32(rec[0:4])
 			dlc := min(int(rec[4]), 8)
 			age := uint64(binary.BigEndian.Uint16(rec[13:15]))
@@ -281,8 +309,9 @@ func walkCANP3(buf []byte, emit func(id uint32, bus string, data []byte, tNS int
 			}
 			emit(id, bus, rec[5:5+dlc], int64(t)*1_000_000)
 		}
-		buf = buf[n:]
+		buf = buf[end:]
 	}
+	return repairs
 }
 
 type discardRows struct{}

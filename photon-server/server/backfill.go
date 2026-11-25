@@ -43,6 +43,7 @@ type backfillResult struct {
 	Records  int64 // records replayed
 	Frames   int64 // frames decoded
 	BadClock int64 // frames dropped for a bad car clock
+	Repaired int64 // cut-short batches and stray bytes walked past (old stored records)
 	Rows     int64 // rows handed to the sink
 }
 
@@ -185,6 +186,7 @@ func runBackfill(opts backfillOptions, sink lineSink) ([]backfillResult, error) 
 			r.fs.finish()
 			results[i].Frames = int64(r.can.dec.Stats.Frames)
 			results[i].BadClock = int64(r.can.badClock)
+			results[i].Repaired = int64(r.can.repaired)
 		}
 		clear(open)
 		parts = parts[:0]
@@ -446,13 +448,14 @@ func backfillMain(args []string, getenv func(string) string, out io.Writer) int 
 func printBackfillResults(out io.Writer, results []backfillResult) {
 	var total backfillResult
 	for _, r := range results {
-		fmt.Fprintf(out, "session %s: %d records, %d frames, %d bad clock, %d rows\n",
-			r.SID, r.Records, r.Frames, r.BadClock, r.Rows)
+		fmt.Fprintf(out, "session %s: %d records, %d frames, %d bad clock, %d repaired, %d rows\n",
+			r.SID, r.Records, r.Frames, r.BadClock, r.Repaired, r.Rows)
 		total.Records += r.Records
 		total.Frames += r.Frames
 		total.BadClock += r.BadClock
+		total.Repaired += r.Repaired
 		total.Rows += r.Rows
 	}
-	fmt.Fprintf(out, "total: %d sessions, %d records, %d frames, %d bad clock, %d rows\n",
-		len(results), total.Records, total.Frames, total.BadClock, total.Rows)
+	fmt.Fprintf(out, "total: %d sessions, %d records, %d frames, %d bad clock, %d repaired, %d rows\n",
+		len(results), total.Records, total.Frames, total.BadClock, total.Repaired, total.Rows)
 }
