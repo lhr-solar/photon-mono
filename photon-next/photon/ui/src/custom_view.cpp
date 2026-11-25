@@ -1349,12 +1349,6 @@ bool anyLineValueZoom(const CustomView& view) {
     return false;
 }
 
-// True when lo..hi spans more than times the range fitted to the cell's data.
-bool valueZoomBeyondFit(const ViewCell& cell, double lo, double hi, double times) {
-    const double fit = cell.yFitHi - cell.yFitLo;
-    return std::isfinite(fit) && fit > 0.0 && (hi - lo) > fit * times;
-}
-
 // hovered < 0 zooms every line around its own center. Otherwise that plot
 // stays on the value under the pointer and the rest zoom around their centers.
 void scaleSharedValue(CustomView& view, int hovered, double anchor, bool useAnchor, double factor) {
@@ -1373,12 +1367,9 @@ void scaleSharedValue(CustomView& view, int hovered, double anchor, bool useAnch
         if (!(hi > lo)) {
             continue;
         }
-        // Zooming out past the data's own range goes back to fitting the data:
-        // further out only flattens the line towards nothing.
-        if (factor > 1.0 && valueZoomBeyondFit(cell, lo, hi, 2.0)) {
-            cell.yUser = false;
-            cell.yUserRightLo = 0.0;
-            cell.yUserRightHi = 0.0;
+        // Zooming out stops where the axis shows the line from zero, and never
+        // labels a sign the data does not have.
+        if (!limitValueZoom(cell.yFitLo, cell.yFitHi, lo, hi)) {
             continue;
         }
         cell.yUser = true;
@@ -2135,14 +2126,15 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             }
         }
 
-        // A value zoom left far out (hundreds of times the data's range, or with
-        // no data ever fitted) shows a flat line on an axis of millions: drop it
-        // and fit the data again.
-        if (cell.yUser && (!(cell.yFitHi > cell.yFitLo) ||
-                           valueZoomBeyondFit(cell, cell.yUserLo, cell.yUserHi, 100.0))) {
+        // A value zoom stays on the data (see limitValueZoom), whether it came
+        // from the wheel or a drag; with no data ever fitted it is dropped.
+        if (cell.yUser && !limitValueZoom(cell.yFitLo, cell.yFitHi, cell.yUserLo, cell.yUserHi)) {
             cell.yUser = false;
             cell.yUserRightLo = 0.0;
             cell.yUserRightHi = 0.0;
+        }
+        if (cell.yUser && cellUsesDualY(cell) && cell.yUserRightHi > cell.yUserRightLo) {
+            limitValueZoom(cell.yFitRightLo, cell.yFitRightHi, cell.yUserRightLo, cell.yUserRightHi);
         }
         // While a window is loading there is nothing to fit: keep the range the
         // data last had, not whatever the axis was left at.

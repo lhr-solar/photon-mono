@@ -330,6 +330,33 @@ inline void panValueWindow(double& lo, double& hi, double pixelDelta, double plo
     hi += delta;
 }
 
+// Keeps a value zoom (lo..hi) on the data fitted at fitLo..fitHi. Zooming out
+// stops once the axis would show the line from zero (or twenty times its own
+// range, for data near zero), and the axis never crosses into a sign the data
+// does not have: a pack voltage is not labelled in negative volts. False when
+// there is no fitted data to keep the zoom on.
+inline bool limitValueZoom(double fitLo, double fitHi, double& lo, double& hi) {
+    if (!std::isfinite(fitLo) || !std::isfinite(fitHi) || !(fitHi > fitLo) || !std::isfinite(lo) ||
+        !std::isfinite(hi) || !(hi > lo)) {
+        return false;
+    }
+    const double fit = fitHi - fitLo;
+    const double maxSpan = std::max(fit * 20.0, std::max(std::fabs(fitLo), std::fabs(fitHi)) * 1.25);
+    if (hi - lo > maxSpan) {
+        const double mid = 0.5 * (lo + hi);
+        lo = mid - 0.5 * maxSpan;
+        hi = mid + 0.5 * maxSpan;
+    }
+    if (fitLo >= 0.0 && lo < 0.0) {
+        hi -= lo;
+        lo = 0.0;
+    } else if (fitHi <= 0.0 && hi > 0.0) {
+        lo -= hi;
+        hi = 0.0;
+    }
+    return hi > lo;
+}
+
 inline constexpr float kPlotWindowMinSec = 2.0f;
 inline constexpr float kPlotWindowMaxSec = 86400.0f;
 inline constexpr double kPlotWindowMinMs = 2000.0;

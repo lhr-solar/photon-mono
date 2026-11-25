@@ -292,6 +292,27 @@ void runPlotAxisTests() {
     }
 
     {
+        // Value zoom: out as far as the line from zero, never into negative volts.
+        using photon::ui::limitValueZoom;
+        double lo = -5000.0;
+        double hi = 5000.0;
+        CHECK(limitValueZoom(118.128, 118.134, lo, hi));
+        CHECK(lo == 0.0);
+        CHECK(hi > 118.134 && hi <= 118.134 * 1.25 + 1e-9);
+        lo = 118.0;
+        hi = 118.3;  // a zoom inside the limit is kept as it is
+        CHECK(limitValueZoom(118.128, 118.134, lo, hi));
+        CHECK(lo == 118.0 && hi == 118.3);
+        lo = -10.0;
+        hi = 10.0;  // current near zero, both signs: twenty times its range
+        CHECK(limitValueZoom(-0.06, 0.04, lo, hi));
+        CHECK(hi - lo <= 0.1 * 20.0 + 1e-9);
+        lo = -3.0e7;
+        hi = 3.0e7;
+        CHECK(!limitValueZoom(0.0, 0.0, lo, hi));  // nothing fitted: drop the zoom
+    }
+
+    {
         // The pointer readout: whole clock with milliseconds and AM/PM.
         using photon::ui::formatReadoutClock;
         char buf[48]{};
