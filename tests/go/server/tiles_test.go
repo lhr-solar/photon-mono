@@ -232,17 +232,17 @@ func wantTileSQL(ts tileSignal, level int, fromNS, toNS int64) string {
 	filter += fmt.Sprintf(" AND time >= to_timestamp_nanos(%d) AND time < to_timestamp_nanos(%d) AND \"%s\" IS NOT NULL",
 		fromNS, toNS, present)
 	if level == 0 {
-		return fmt.Sprintf(`SELECT CAST(time AS BIGINT) AS t_ns, "%s" AS v FROM frame WHERE %s ORDER BY time LIMIT 200000`,
-			name, filter)
+		return fmt.Sprintf(`SELECT CAST(time AS BIGINT) AS t_ns, "%s" AS v FROM "frame_%s" WHERE %s ORDER BY time LIMIT 200000`,
+			name, ts.msg.Name, filter)
 	}
 	if level >= 3 {
 		return fmt.Sprintf(`SELECT CAST(date_bin(INTERVAL '%d milliseconds', time, TIMESTAMP '1970-01-01T00:00:00Z') AS BIGINT) AS t_ns, `+
-			`min("%[2]s_min") AS lo, max("%[2]s_max") AS hi, sum("%[2]s_sum") / sum("%[2]s_n") AS mean FROM rollup_1s WHERE %[3]s GROUP BY 1 ORDER BY 1`,
-			tileLevelMS[level], name, filter)
+			`min("%[2]s_min") AS lo, max("%[2]s_max") AS hi, sum("%[2]s_sum") / sum("%[2]s_n") AS mean FROM "rollup_1s_%[4]s" WHERE %[3]s GROUP BY 1 ORDER BY 1`,
+			tileLevelMS[level], name, filter, ts.msg.Name)
 	}
 	return fmt.Sprintf(`SELECT CAST(date_bin(INTERVAL '%d milliseconds', time, TIMESTAMP '1970-01-01T00:00:00Z') AS BIGINT) AS t_ns, `+
-		`min("%[2]s") AS lo, max("%[2]s") AS hi, avg(CAST("%[2]s" AS DOUBLE)) AS mean FROM frame WHERE %[3]s GROUP BY 1 ORDER BY 1`,
-		tileLevelMS[level], name, filter)
+		`min("%[2]s") AS lo, max("%[2]s") AS hi, avg(CAST("%[2]s" AS DOUBLE)) AS mean FROM "frame_%[4]s" WHERE %[3]s GROUP BY 1 ORDER BY 1`,
+		tileLevelMS[level], name, filter, ts.msg.Name)
 }
 
 // isSpanQueryBody reports whether the query in r is a run's span query.
@@ -369,13 +369,13 @@ func coverageRows() string {
 }
 
 // Each run but the live one carries the share of its seconds that have data,
-// from the rollup_1s rows: low for a run that is missing frames. The count runs in
+// from the activity rows: low for a run that is missing frames. The count runs in
 // the background, so it shows on a later runs list, and is reused, not counted
 // again for every list.
 func TestRunsListCoverage(t *testing.T) {
 	nl := "\n"
 	f := &fakeQueries{reply: func(_ context.Context, q fakeQuery) (int, string) {
-		if strings.Contains(q.SQL, "FROM rollup_1s") {
+		if strings.Contains(q.SQL, "FROM activity") {
 			return http.StatusOK, `{"session":"run-full","secs":11}` + nl +
 				`{"session":"run-gappy","secs":3}` + nl +
 				`{"session":"` + tileTestRun + `","secs":1}` + nl
@@ -410,7 +410,7 @@ func TestRunsListCoverage(t *testing.T) {
 	}
 	n := 0
 	for _, q := range f.queries() {
-		if strings.Contains(q.SQL, "FROM rollup_1s") {
+		if strings.Contains(q.SQL, "FROM activity") {
 			n++
 		}
 	}
@@ -423,7 +423,7 @@ func TestRunsListCoverage(t *testing.T) {
 // list: the list comes at once, without coverage.
 func TestRunsListDoesNotWaitForCoverage(t *testing.T) {
 	f := &fakeQueries{reply: func(ctx context.Context, q fakeQuery) (int, string) {
-		if strings.Contains(q.SQL, "FROM rollup_1s") {
+		if strings.Contains(q.SQL, "FROM activity") {
 			select {
 			case <-time.After(3 * time.Second):
 			case <-ctx.Done():

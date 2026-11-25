@@ -407,7 +407,7 @@ func TestBackfillMainWritesToInflux(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out.String())
 	}
 	body := strings.Join(f.bodies, "")
-	for _, want := range []string{"frame,session=S1,msg=Plain", "frame,session=S2,msg=Muxed,tap=1"} {
+	for _, want := range []string{"frame_Plain,session=S1,msg=Plain", "frame_Muxed,session=S2,msg=Muxed,tap=1"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("InfluxDB got no %q row", want)
 		}

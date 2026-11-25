@@ -46,7 +46,7 @@ func TestRollupRowsIntoRealInfluxDB(t *testing.T) {
 	q := newInfluxQuerier(url, db, "", 1)
 	rows, err := q.query(context.Background(),
 		`SELECT CAST(time AS BIGINT) AS t_ns, "Zeta_min", "Zeta_max", "Zeta_sum", "Zeta_n", `+
-			`"Speed_min", "Speed_max", "Speed_sum", "Speed_n" FROM rollup_1s WHERE session = $sid AND msg = 'Plain' ORDER BY time`,
+			`"Speed_min", "Speed_max", "Speed_sum", "Speed_n" FROM "rollup_1s_Plain" WHERE session = $sid AND msg = 'Plain' ORDER BY time`,
 		map[string]string{"sid": sid})
 	if err != nil {
 		t.Fatal(err)

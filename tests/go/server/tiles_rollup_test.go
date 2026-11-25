@@ -17,7 +17,7 @@ func spanReply(startMS, endMS int64) string {
 
 // isRollupQuery reports whether a query reads rollup_1s.
 func isRollupQuery(q fakeQuery) bool {
-	return strings.Contains(q.SQL, "FROM rollup_1s")
+	return strings.Contains(q.SQL, `FROM "rollup_1s_`)
 }
 
 // A tile of a second or more is read from rollup_1s, with the sum over the count for
@@ -57,7 +57,7 @@ func TestTile100msReadsFrames(t *testing.T) {
 	requestTile(t, conn, 1, "run-old", signal, 2, index)
 	readTile(t, conn, 1)
 	qs := f.queries()
-	if len(qs) != 1 || qs[0].SQL != wantTileSQL(ts, 2, from, to) || strings.Contains(qs[0].SQL, "rollup_1s") {
+	if len(qs) != 1 || qs[0].SQL != wantTileSQL(ts, 2, from, to) || strings.Contains(qs[0].SQL, "rollup_1s_") {
 		t.Fatalf("queries %+v, want the one frame query", qs)
 	}
 }

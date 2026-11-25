@@ -86,17 +86,30 @@ func TestBackfillIntoRealInfluxDB(t *testing.T) {
 	}
 	q := newInfluxQuerier(url, db, cfg.InfluxToken, 1)
 	ctx := context.Background()
+	// count is the frame rows over every message's table.
 	count := func() string {
-		rows, err := q.query(ctx, "SELECT count(*) AS n FROM frame", nil)
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("count query: %v (%d rows)", err, len(rows))
+		tables, err := q.query(ctx, "SELECT table_name FROM information_schema.tables WHERE table_name LIKE 'frame_%'", nil)
+		if err != nil {
+			t.Fatalf("tables query: %v", err)
 		}
-		return fmt.Sprint(rows[0]["n"])
+		total := int64(0)
+		for _, tb := range tables {
+			rows, err := q.query(ctx, fmt.Sprintf("SELECT count(*) AS n FROM %s", quoteIdent(fmt.Sprint(tb["table_name"]))), nil)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("count query: %v (%d rows)", err, len(rows))
+			}
+			n, err := rowInt(rows[0], "n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			total += n
+		}
+		return fmt.Sprint(total)
 	}
 	// check reads field of every frame row for msg, in time order, and compares.
 	check := func(msg, field string, want []float64) {
 		t.Helper()
-		rows, err := q.query(ctx, fmt.Sprintf(`SELECT "%s" FROM frame WHERE msg = '%s' ORDER BY time`, field, msg), nil)
+		rows, err := q.query(ctx, fmt.Sprintf(`SELECT "%s" FROM %s WHERE msg = '%s' ORDER BY time`, field, quoteIdent(frameTable(msg)), msg), nil)
 		if err != nil {
 			t.Fatalf("%s.%s query: %v", msg, field, err)
 		}

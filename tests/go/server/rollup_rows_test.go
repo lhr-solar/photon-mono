@@ -232,3 +232,48 @@ func TestRollupAppendDoesNotAllocate(t *testing.T) {
 		t.Fatalf("%d late frames in the allocation run", s.rollupLate)
 	}
 }
+
+// Each message's frames and seconds go to its own tables (frame_<msg> and
+// rollup_1s_<msg>), and every second with data gets one activity row for the run,
+// however many messages it had. The other row tests read rows through legacyRows;
+// this one checks them as written.
+func TestRowsGoToPerMessageTables(t *testing.T) {
+	layouts := rollupTestLayouts(t)
+	plain, muxed := layouts[100], layouts[101]
+	sink := &recordSink{}
+	now := testNow
+	s := newTestSession(sink, &now)
+	base := int64(testTSMS) * nsPerMs
+	at := func(ms int64) int64 { return base + ms*nsPerMs }
+	s.appendFrame(plain, plainFrame(10, -5, 0x1000, 1.5), at(0))
+	s.appendFrame(muxed, muxFrame(1, 7, 66), at(100))
+	s.appendFrame(plain, plainFrame(11, -4, 0x1001, 2.5), at(1000))
+	s.Close(time.Second)
+
+	counts := map[string]int{}
+	var activity []string
+	for _, l := range sink.rawLines(t) {
+		meas, _, _ := strings.Cut(l, ",")
+		counts[meas]++
+		if meas == activityTable {
+			activity = append(activity, l)
+		}
+	}
+	if counts["frame_Plain"] != 2 || counts["frame_Muxed"] != 1 {
+		t.Fatalf("frame rows per table %v, want 2 in frame_Plain and 1 in frame_Muxed", counts)
+	}
+	if counts["rollup_1s_Plain"] != 2 || counts["rollup_1s_Muxed"] != 1 {
+		t.Fatalf("rollup rows per table %v, want 2 in rollup_1s_Plain and 1 in rollup_1s_Muxed", counts)
+	}
+	if counts["frame"] != 0 || counts["rollup_1s"] != 0 {
+		t.Fatalf("rows in the old shared tables: %v", counts)
+	}
+	sec0 := strconv.FormatInt(base/rollupNS*rollupNS, 10)
+	sec1 := strconv.FormatInt((base+rollupNS)/rollupNS*rollupNS, 10)
+	slices.Sort(activity)
+	want := []string{"activity,session=" + testSID + " n=1i " + sec0, "activity,session=" + testSID + " n=1i " + sec1}
+	slices.Sort(want)
+	if !slices.Equal(activity, want) {
+		t.Fatalf("activity rows %q, want %q (one per second with data)", activity, want)
+	}
+}

@@ -81,7 +81,7 @@ func TestTilesFromRollupIntoRealInfluxDB(t *testing.T) {
 	// The tiles must be answered from rollup_1s: it holds one row per second of the run,
 	// so the fallback to the frame rows is not what answered them.
 	counts, err := newInfluxQuerier(url, db, "", 1).query(context.Background(),
-		"SELECT count(*) AS n FROM rollup_1s WHERE session = $sid", map[string]string{"sid": sid})
+		"SELECT count(*) AS n FROM \"rollup_1s_Plain\" WHERE session = $sid", map[string]string{"sid": sid})
 	if err != nil || len(counts) != 1 {
 		t.Fatalf("rollup count: %v (%d rows)", err, len(counts))
 	}

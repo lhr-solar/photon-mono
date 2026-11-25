@@ -259,7 +259,8 @@ func exportSQL(ts tileSignal, run string, level int, fromNS, toNS int64, rollup 
 	if level == 0 {
 		col := quoteIdent(ts.sig.Name)
 		params, where := tileFilter(ts, run, fromNS, toNS, col+" IS NOT NULL")
-		return fmt.Sprintf("SELECT CAST(time AS BIGINT) AS t_ns, %s AS v FROM frame WHERE %s ORDER BY time", col, where), params
+		return fmt.Sprintf("SELECT CAST(time AS BIGINT) AS t_ns, %s AS v FROM %s WHERE %s ORDER BY time", col,
+			quoteIdent(frameTable(ts.msg.Name)), where), params
 	}
 	if rollup {
 		return rollupTileSQL(ts, run, level, fromNS, toNS)

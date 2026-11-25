@@ -120,6 +120,55 @@ func (r *recordSink) lines(t *testing.T) []string {
 		}
 		out = append(out, strings.Split(strings.TrimSuffix(body, "\n"), "\n")...)
 	}
+	return legacyRows(t, out)
+}
+
+// rawLines is lines without legacyRows: the rows as the server writes them.
+func (r *recordSink) rawLines(t *testing.T) []string {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, body := range r.bodies {
+		out = append(out, strings.Split(strings.TrimSuffix(body, "\n"), "\n")...)
+	}
+	return out
+}
+
+// legacyRows writes the per-message tables back as the one frame and rollup_1s
+// tables they replaced ("frame_Plain,session=S,msg=Plain ..." becomes
+// "frame,session=S,msg=Plain ..."), and leaves out the activity rows, so the row
+// tests written for one table still compare whole rows. It fails the test when a
+// row's table is not its msg tag's. TestRowsGoToPerMessageTables checks the rows
+// as written.
+func legacyRows(t *testing.T, lines []string) []string {
+	t.Helper()
+	out := lines[:0:0]
+	for _, l := range lines {
+		if strings.HasPrefix(l, activityTable+",") {
+			continue
+		}
+		for _, table := range []string{"frame", "rollup_1s"} {
+			if !strings.HasPrefix(l, table+"_") {
+				continue
+			}
+			meas, rest, ok := strings.Cut(l, ",session=")
+			if !ok {
+				t.Fatalf("row without a session tag: %q", l)
+			}
+			_, after, _ := strings.Cut(rest, ",msg=")
+			msg := after
+			if i := strings.IndexAny(after, ", "); i >= 0 {
+				msg = after[:i]
+			}
+			if meas != measEscaper.Replace(table+"_"+msg) {
+				t.Fatalf("row in table %q has msg %q: %q", meas, msg, l)
+			}
+			l = table + ",session=" + rest
+			break
+		}
+		out = append(out, l)
+	}
 	return out
 }
 
@@ -374,14 +423,14 @@ func TestFrameRowsRealSpec(t *testing.T) {
 		if len(parts) != 3 {
 			t.Fatalf("%s: row %q has %d space-separated parts, want 3", tc.m.Name, row, len(parts))
 		}
-		if want := "frame,session=" + testSID + ",msg=" + tc.m.Name; !strings.HasPrefix(parts[0], want) {
+		if want := "frame_" + tc.m.Name + ",session=" + testSID + ",msg=" + tc.m.Name; !strings.HasPrefix(parts[0], want) {
 			t.Fatalf("%s: tags %q, want prefix %q", tc.m.Name, parts[0], want)
 		}
 		wantTap := ""
 		if tc.page >= 0 {
 			wantTap = fmt.Sprintf(",tap=%d", tc.page)
 		}
-		if got := strings.TrimPrefix(parts[0], "frame,session="+testSID+",msg="+tc.m.Name); got != wantTap {
+		if got := strings.TrimPrefix(parts[0], "frame_"+tc.m.Name+",session="+testSID+",msg="+tc.m.Name); got != wantTap {
 			t.Fatalf("%s: tags after msg %q, want %q", tc.m.Name, got, wantTap)
 		}
 		if parts[2] != testRowTime {

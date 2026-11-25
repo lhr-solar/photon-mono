@@ -34,8 +34,9 @@ const (
 // Line protocol escaping: tag keys and values escape , = and space; string
 // fields escape \ and ".
 var (
-	tagEscaper = strings.NewReplacer(",", `\,`, "=", `\=`, " ", `\ `)
-	strEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	tagEscaper  = strings.NewReplacer(",", `\,`, "=", `\=`, " ", `\ `)
+	measEscaper = strings.NewReplacer(",", `\,`, " ", `\ `)
+	strEscaper  = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 )
 
 // lineSink takes finished line-protocol rows. dbWriter is the real one.
@@ -49,15 +50,33 @@ type lineSink interface {
 // frameLayout is how one CAN ID becomes a frame row. buildLayouts works it out
 // once per DBC load, with the names already escaped.
 type frameLayout struct {
-	msgTag string       // ",msg=<message name>"
-	sel    *dbc.Signal  // the mux selector, written as the tap tag; nil when there is none
-	fields []frameField // the integer signals other than the selector, sorted by name
+	// Each message has its own tables: frame_<message> for its frames and
+	// rollup_1s_<message> for its seconds. One table for every message held about
+	// 800 mostly empty columns, and InfluxDB wrote it 20-30x slower than the same
+	// rows in narrow tables (measured on the server: 600-2,200 against 16-40k
+	// rows/s).
+	frameMeas  string       // "frame_<message name>", escaped as a measurement
+	rollupMeas string       // "rollup_1s_<message name>"
+	msgTag     string       // ",msg=<message name>"
+	sel        *dbc.Signal  // the mux selector, written as the tap tag; nil when there is none
+	fields     []frameField // the integer signals other than the selector, sorted by name
 
 	// last is the time of the last row per mux page (-1: no tap). Each page is
 	// its own InfluxDB series, which keeps one point per time, so rows of a
 	// page within dbc.SameTimeWindow are moved apart (see bump).
 	last map[int16]int64
 }
+
+// frameTable is the table of a message's frame rows.
+func frameTable(msg string) string { return "frame_" + msg }
+
+// rollupTable is the table of a message's rollup rows: one per second.
+func rollupTable(msg string) string { return "rollup_1s_" + msg }
+
+// activityTable has one row per run and second in which any message arrived, for
+// the runs list's coverage: counting seconds across every message's table would
+// read them all.
+const activityTable = "activity"
 
 // bump moves tNS to 1 ns after the page's last row when it falls within
 // dbc.SameTimeWindow of it, as the dbc Decoder does: CANP v3 stamps whole
@@ -90,7 +109,12 @@ func buildLayouts(c *dbc.Catalog) map[uint32]*frameLayout {
 }
 
 func newFrameLayout(m *dbc.Message) *frameLayout {
-	l := &frameLayout{msgTag: ",msg=" + tagEscaper.Replace(m.Name), last: map[int16]int64{-1: 0}}
+	l := &frameLayout{
+		frameMeas:  measEscaper.Replace(frameTable(m.Name)),
+		rollupMeas: measEscaper.Replace(rollupTable(m.Name)),
+		msgTag:     ",msg=" + tagEscaper.Replace(m.Name),
+		last:       map[int16]int64{-1: 0},
+	}
 	if m.Selector >= 0 {
 		l.sel = &m.Signals[m.Selector]
 	}
@@ -115,18 +139,20 @@ func newFrameLayout(m *dbc.Message) *frameLayout {
 // session rows. Every decoder the server runs shares it, and only the appendLoop
 // goroutine touches it.
 type frameSession struct {
-	sid    string // session ID: the server start time, UTC
-	prefix string // "frame,session=<escaped sid>", built once
-	sink   lineSink
-	now    func() time.Time
+	sid     string // session ID: the server start time, UTC
+	sessTag string // ",session=<escaped sid>", built once
+	sink    lineSink
+	now     func() time.Time
 
 	// rollups holds the buckets not yet written, per message and page. The
 	// rollup_1s prefix is the session part of their rows.
-	rollups      map[rollupKey]*rollupSeries
-	rollupPrefix string
-	framed       bool      // frames were added since the last flush
-	lastFrame    time.Time // when frames were last flushed, by now
-	rollupLate   int64     // frames too late for their second's rollup bucket
+	rollups map[rollupKey]*rollupSeries
+	// activity is the seconds (ns) whose activity row is written, pruned as the
+	// rollups move on.
+	activity   map[int64]struct{}
+	framed     bool      // frames were added since the last flush
+	lastFrame  time.Time // when frames were last flushed, by now
+	rollupLate int64     // frames too late for their second's rollup bucket
 
 	// The session's span on the frame clock, in ms, and the end that the last
 	// session row carried.
@@ -156,13 +182,13 @@ func newFrameSession(startedAt time.Time, sink lineSink) *frameSession {
 // Backfill replays a past session under its own ID.
 func newFrameSessionID(sid string, sink lineSink) *frameSession {
 	return &frameSession{
-		sid:          sid,
-		prefix:       "frame,session=" + tagEscaper.Replace(sid),
-		sink:         sink,
-		now:          time.Now,
-		rollups:      make(map[rollupKey]*rollupSeries),
-		rollupPrefix: "rollup_1s,session=" + tagEscaper.Replace(sid),
-		buf:          make([]byte, 0, 64<<10),
+		sid:      sid,
+		sessTag:  ",session=" + tagEscaper.Replace(sid),
+		sink:     sink,
+		now:      time.Now,
+		rollups:  make(map[rollupKey]*rollupSeries),
+		activity: make(map[int64]struct{}),
+		buf:      make([]byte, 0, 64<<10),
 	}
 }
 
@@ -197,7 +223,8 @@ func (s *frameSession) appendFrame(l *frameLayout, data []byte, tNS int64) {
 	acc := s.rollupBucketFor(l, page, tNS)
 
 	start := len(s.buf)
-	b := append(s.buf, s.prefix...)
+	b := append(s.buf, l.frameMeas...)
+	b = append(b, s.sessTag...)
 	b = append(b, l.msgTag...)
 	if hasTap {
 		b = append(b, ",tap="...)
@@ -279,7 +306,8 @@ func (s *frameSession) appendValues(l *frameLayout, page int16, hasTap bool, tap
 	acc := s.rollupBucketFor(l, page, tNS)
 
 	start := len(s.buf)
-	b := append(s.buf, s.prefix...)
+	b := append(s.buf, l.frameMeas...)
+	b = append(b, s.sessTag...)
 	b = append(b, l.msgTag...)
 	if hasTap {
 		b = append(b, ",tap="...)
@@ -422,7 +450,7 @@ func (s *frameSession) rollupBucketFor(l *frameLayout, page int16, tNS int64) []
 
 // newRollupSeries starts the series of page of l.
 func (s *frameSession) newRollupSeries(l *frameLayout, page int16) *rollupSeries {
-	prefix := s.rollupPrefix + l.msgTag
+	prefix := l.rollupMeas + s.sessTag + l.msgTag
 	if page >= 0 {
 		prefix += ",tap=" + strconv.Itoa(int(page))
 	}
@@ -531,6 +559,30 @@ func (s *frameSession) appendRollupRow(ser *rollupSeries, b rollupBucket) {
 	buf = strconv.AppendInt(buf, b.sec, 10)
 	buf = append(buf, '\n')
 	s.buf = buf
+	s.n++
+	s.appendActivity(b.sec)
+}
+
+// appendActivity queues the activity row of second sec (ns) once. Seconds more
+// than a minute before it are forgotten: rollup buckets close within seconds of
+// each other, and a repeat row only overwrites itself.
+func (s *frameSession) appendActivity(sec int64) {
+	if _, ok := s.activity[sec]; ok {
+		return
+	}
+	s.activity[sec] = struct{}{}
+	if len(s.activity) > 256 {
+		for k := range s.activity {
+			if k < sec-60*rollupNS {
+				delete(s.activity, k)
+			}
+		}
+	}
+	s.buf = append(s.buf, activityTable...)
+	s.buf = append(s.buf, s.sessTag...)
+	s.buf = append(s.buf, " n=1i "...)
+	s.buf = strconv.AppendInt(s.buf, sec, 10)
+	s.buf = append(s.buf, '\n')
 	s.n++
 }
 

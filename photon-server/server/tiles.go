@@ -141,9 +141,9 @@ func (h *hub) listRuns(ctx context.Context) []byte {
 	return encodeV2(v2RunsMsg{Type: "runs", Runs: runs})
 }
 
-// coverageQuery counts, per run, the seconds that have at least one rollup_1s
-// row: the seconds in which some message arrived.
-const coverageQuery = `SELECT session, count(DISTINCT date_bin(INTERVAL '1 second', time, TIMESTAMP '1970-01-01T00:00:00Z')) AS secs FROM rollup_1s GROUP BY session`
+// coverageQuery counts, per run, the seconds in which some message arrived: the
+// activity table has one row per run and second (see activityTable).
+const coverageQuery = `SELECT session, count(*) AS secs FROM activity GROUP BY session`
 
 // coverageMaxAge is how long the seconds-with-data counts are reused before they
 // are counted again. The count reads every rollup row (well under a second for
@@ -556,12 +556,12 @@ func tileSQL(ts tileSignal, run string, level int, fromNS, toNS int64) (string, 
 	col := quoteIdent(ts.sig.Name)
 	params, where := tileFilter(ts, run, fromNS, toNS, col+" IS NOT NULL")
 	if level == 0 {
-		return fmt.Sprintf("SELECT CAST(time AS BIGINT) AS t_ns, %s AS v FROM frame WHERE %s ORDER BY time LIMIT %d",
-			col, where, tileRawRows), params
+		return fmt.Sprintf("SELECT CAST(time AS BIGINT) AS t_ns, %s AS v FROM %s WHERE %s ORDER BY time LIMIT %d",
+			col, quoteIdent(frameTable(ts.msg.Name)), where, tileRawRows), params
 	}
 	frame := `SELECT CAST(date_bin(INTERVAL '%[1]d milliseconds', time, TIMESTAMP '1970-01-01T00:00:00Z') AS BIGINT) AS t_ns, ` +
-		`min(%[2]s) AS lo, max(%[2]s) AS hi, avg(CAST(%[2]s AS DOUBLE)) AS mean FROM frame WHERE %[3]s GROUP BY 1 ORDER BY 1`
-	return fmt.Sprintf(frame, tileLevelMS[level], col, where), params
+		`min(%[2]s) AS lo, max(%[2]s) AS hi, avg(CAST(%[2]s AS DOUBLE)) AS mean FROM %[4]s WHERE %[3]s GROUP BY 1 ORDER BY 1`
+	return fmt.Sprintf(frame, tileLevelMS[level], col, where, quoteIdent(frameTable(ts.msg.Name))), params
 }
 
 // rollupTileSQL returns the query for the samples of one tile of ts in run, of a
@@ -572,9 +572,10 @@ func rollupTileSQL(ts tileSignal, run string, level int, fromNS, toNS int64) (st
 	name := ts.sig.Name
 	params, where := tileFilter(ts, run, fromNS, toNS, quoteIdent(name+"_n")+" IS NOT NULL")
 	rollup := `SELECT CAST(date_bin(INTERVAL '%[1]d milliseconds', time, TIMESTAMP '1970-01-01T00:00:00Z') AS BIGINT) AS t_ns, ` +
-		`min(%[2]s) AS lo, max(%[3]s) AS hi, sum(%[4]s) / sum(%[5]s) AS mean FROM rollup_1s WHERE %[6]s GROUP BY 1 ORDER BY 1`
+		`min(%[2]s) AS lo, max(%[3]s) AS hi, sum(%[4]s) / sum(%[5]s) AS mean FROM %[7]s WHERE %[6]s GROUP BY 1 ORDER BY 1`
 	return fmt.Sprintf(rollup, tileLevelMS[level],
-		quoteIdent(name+"_min"), quoteIdent(name+"_max"), quoteIdent(name+"_sum"), quoteIdent(name+"_n"), where), params
+		quoteIdent(name+"_min"), quoteIdent(name+"_max"), quoteIdent(name+"_sum"), quoteIdent(name+"_n"), where,
+		quoteIdent(rollupTable(ts.msg.Name))), params
 }
 
 // tileFilter returns the parameters and the WHERE clause of a tile query: the run,
