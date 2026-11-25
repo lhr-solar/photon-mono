@@ -29,6 +29,7 @@ add_executable(photon-tests
     ${CMAKE_SOURCE_DIR}/photon/ui/src/tile_store.cpp
     ${CMAKE_SOURCE_DIR}/photon/ui/src/live_v2.cpp
     ${CMAKE_SOURCE_DIR}/photon/ui/src/video_v2.cpp
+    ${CMAKE_SOURCE_DIR}/photon/ui/src/view_document.cpp
 )
 
 target_link_libraries(photon-tests PRIVATE photon-core photon-export-lib)

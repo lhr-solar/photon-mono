@@ -287,8 +287,12 @@ void CustomViews::followSessionWindow() {
             cell.rangeDragging = false;
             cell.viewMinMs = 0.0;
             cell.viewMaxMs = 0.0;
+            // A value zoom set on one run is no scale for another: back to auto.
+            cell.yUser = false;
         }
     }
+    panY1_.clear();
+    panY2_.clear();
 }
 
 namespace {

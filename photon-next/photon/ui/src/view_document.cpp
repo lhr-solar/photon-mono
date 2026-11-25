@@ -83,16 +83,10 @@ ViewCell parseWidget(const json::Value& widget, int* nextId) {
         if (options.contains("yLocked") && options["yLocked"].isBool()) {
             cell.yLocked = options["yLocked"].asBool(false);
         }
-        if (options.contains("yUser") && options["yUser"].isBool()) {
-            cell.yUser = options["yUser"].asBool(false);
-            cell.yUserLo = options["yUserLo"].asNumber(0.0);
-            cell.yUserHi = options["yUserHi"].asNumber(0.0);
-            cell.yUserRightLo = options["yUserRightLo"].asNumber(0.0);
-            cell.yUserRightHi = options["yUserRightHi"].asNumber(0.0);
-            if (!(cell.yUserHi > cell.yUserLo)) {
-                cell.yUser = false;
-            }
-        }
+        // A manual value zoom (yUser) is not loaded: it belongs to the data it was
+        // set on, and a saved one (often taken while bad data was on screen) would
+        // flatten every later run's line. Views written before this keep it in
+        // their files; it is ignored.
     }
     const json::Value& sources = plot["sources"];
     if (sources.isArray()) {
@@ -216,15 +210,7 @@ json::Value cellToJson(const ViewCell& cell) {
     if (cell.yLocked) {
         options.emplace("yLocked", json::Value(true));
     }
-    if (cell.yUser && cell.yUserHi > cell.yUserLo) {
-        options.emplace("yUser", json::Value(true));
-        options.emplace("yUserLo", json::Value(cell.yUserLo));
-        options.emplace("yUserHi", json::Value(cell.yUserHi));
-        if (cell.yUserRightHi > cell.yUserRightLo) {
-            options.emplace("yUserRightLo", json::Value(cell.yUserRightLo));
-            options.emplace("yUserRightHi", json::Value(cell.yUserRightHi));
-        }
-    }
+    // yUser (a manual value zoom) is not saved; see the loader.
     json::Object plot;
     plot.emplace("type", json::Value(std::string(kindKey(cell.kind))));
     plot.emplace("title", json::Value(cell.title));

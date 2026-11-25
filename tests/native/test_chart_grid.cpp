@@ -2,15 +2,32 @@
 // and gap helpers (plot_time.hpp) the ported Oct 31 UI uses.
 #include "photon_ui/chart_grid_model.hpp"
 #include "photon_ui/plot_time.hpp"
+#include "photon_ui/view_document.hpp"
 #include "test_harness.hpp"
 
 #include <cstddef>
 #include <limits>
+#include <string>
 #include <utility>
 #include <vector>
 
 void runChartGridTests() {
     using namespace photon::ui;
+    {
+        // A saved manual value zoom (yUser) is ignored on load, and not saved: one
+        // taken while bad data was on screen flattened every later run's line.
+        const std::string text = R"({"panels":[{"id":"v","name":"V","layout":{"columns":24,"rowHeight":24},
+            "widgets":[{"id":"p","kind":"plot","rect":{"x":0,"y":0,"w":12,"h":13},
+            "plot":{"type":"line","title":"Pack V","options":{"yUser":true,"yUserLo":-2e14,"yUserHi":2e14},
+            "sources":[{"messageName":"BPS_Status","signalName":"Main_Battery_Voltage"}]}}]}]})";
+        CustomViewDocument doc;
+        std::string error;
+        CHECK(parseCustomViews(text, &doc, &error));
+        CHECK(doc.views.size() == 1 && doc.views[0].cells.size() == 1);
+        if (doc.views.size() == 1 && doc.views[0].cells.size() == 1) {
+            CHECK(!doc.views[0].cells[0].yUser);
+        }
+    }
     // Old 12-column layouts move onto the 24-column, 24 px grid once.
     CustomView v;
     v.columns = 12;
