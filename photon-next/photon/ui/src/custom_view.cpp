@@ -2291,7 +2291,9 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             for (const LineSeriesDraw& row : series) {
                 ViewSignal& src = cell.sources[row.index];
                 const std::string name = plotSeriesName(src);
-                const ImVec4 col = seriesColor(src, row.index);
+                // Each plot takes the palette from its place on the page, so neighbouring
+                // single-signal plots differ in colour; a picked colour still wins.
+                const ImVec4 col = seriesColor(src, static_cast<std::size_t>(index) + row.index);
                 const float weight = seriesWidth(src);
                 if (src.hidden) {
                     continue;
@@ -2372,7 +2374,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                         headerStats.push_back(hs);
                     }
                 }
-                if (drawPlotLegendColorPopup(name.c_str(), src.color, row.index, &src.hidden)) {
+                if (drawPlotLegendColorPopup(name.c_str(), src.color, static_cast<std::size_t>(index) + row.index, &src.hidden)) {
                     markDirty();
                 }
                 legendHot = legendHot || plotLegendEntryHot(name.c_str());
@@ -2604,7 +2606,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                     continue;
                 }
                 PlotCursorHit hit;
-                hit.color = seriesColor(src, row.index);
+                hit.color = seriesColor(src, static_cast<std::size_t>(index) + row.index);
                 hit.yAxis = (dualY && src.yAxis == 2) ? ImAxis_Y2 : ImAxis_Y1;
                 if (samplePlotArraysAt(row.hist, inspectT, hit.y)) {
                     hit.ok = true;

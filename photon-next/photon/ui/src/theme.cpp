@@ -486,9 +486,11 @@ void apply() {
 }
 
 ImVec4 plotSeries(std::size_t index) {
+    // Distinct hues that read on the near-black background: blue, amber, green,
+    // pink, violet, cyan.
     static constexpr ImVec4 kVoid[] = {
-        {1.00f, 1.00f, 1.00f, 1.0f}, {0.97f, 0.97f, 0.98f, 1.0f}, {0.94f, 0.94f, 0.95f, 1.0f},
-        {0.99f, 0.99f, 1.00f, 1.0f}, {0.96f, 0.96f, 0.97f, 1.0f}, {0.93f, 0.93f, 0.94f, 1.0f},
+        {0.31f, 0.66f, 1.00f, 1.0f}, {1.00f, 0.71f, 0.28f, 1.0f}, {0.36f, 0.82f, 0.55f, 1.0f},
+        {1.00f, 0.42f, 0.60f, 1.0f}, {0.71f, 0.55f, 1.00f, 1.0f}, {0.31f, 0.84f, 0.84f, 1.0f},
     };
     static constexpr ImVec4 kFalconSeries[] = {
         {0.98f, 0.98f, 0.99f, 1.0f}, {0.78f, 0.80f, 0.84f, 1.0f}, {0.62f, 0.64f, 0.68f, 1.0f},
