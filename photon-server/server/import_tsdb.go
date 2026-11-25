@@ -111,6 +111,7 @@ func importTSDBMain(args []string, getenv func(string) string, in io.Reader, out
 	influxDB := fs.String("influx-db", defaults.InfluxDB, "InfluxDB database (env PHOTON_INFLUX_DB)")
 	influxToken := fs.String("influx-token", "", "InfluxDB token (default: env PHOTON_INFLUX_TOKEN or INFLUXDB3_AUTH_TOKEN)")
 	dryRun := fs.Bool("dry-run", false, "read and count, without writing to InfluxDB")
+	writers := fs.Int("influx-writers", 2, "InfluxDB writes in flight at once (it takes one request on one core)")
 	fs.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: photon-export --store DIR --session ID --all-signals --dump | photon-server import-tsdb [flags]")
 		fs.PrintDefaults()
@@ -131,13 +132,13 @@ func importTSDBMain(args []string, getenv func(string) string, in io.Reader, out
 	}
 
 	var sink lineSink = dryRunSink{}
-	var w *dbWriter
+	var w *writeFanout
 	if !*dryRun {
 		if strings.EqualFold(*influxURL, "off") {
 			fmt.Fprintln(os.Stderr, "import-tsdb: -influx-url is off (use -dry-run to only count)")
 			return 2
 		}
-		w, err = newDBWriter(*influxURL, *influxDB, *influxToken, dbWriterOptions{Flush: DefaultInfluxFlush, Block: true})
+		w, err = newBulkWriters(*influxURL, *influxDB, *influxToken, *writers)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "import-tsdb: %v\n", err)
 			return 2
@@ -176,9 +177,7 @@ func importTSDBMain(args []string, getenv func(string) string, in io.Reader, out
 		w.Close(5 * time.Minute)
 		fmt.Fprintf(out, "total: %d sessions, %d samples, %d rows; written %d, dropped %d, elapsed %s\n",
 			sessions, total.Samples, total.Rows, w.Written(), w.Dropped(), time.Since(started).Round(time.Millisecond))
-		select {
-		case <-w.done:
-		default:
+		if !w.finished() {
 			fmt.Fprintln(os.Stderr, "import-tsdb: InfluxDB did not take every row within 5 minutes; rerun, it is safe")
 			return 1
 		}

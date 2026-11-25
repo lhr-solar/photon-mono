@@ -342,6 +342,7 @@ func backfillMain(args []string, getenv func(string) string, out io.Writer) int 
 	list := fs.Bool("list", false, "list the recorded sessions and exit")
 	skipRecent := fs.Duration("skip-recent", 2*time.Minute, "skip a session last written this recently, since it may still be live")
 	dryRun := fs.Bool("dry-run", false, "decode and count the rows, without writing to InfluxDB")
+	writers := fs.Int("influx-writers", 2, "InfluxDB writes in flight at once (it takes one request on one core)")
 	splitGap := fs.Duration("split-gap", 0, "start a new run where the car's clock jumps more than this between records (for migrated old segment files); 0 = off")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -407,7 +408,7 @@ func backfillMain(args []string, getenv func(string) string, out io.Writer) int 
 	}
 
 	// Block: a backfill waits for InfluxDB rather than dropping rows.
-	w, err := newDBWriter(*influxURL, *influxDB, *influxToken, dbWriterOptions{Flush: DefaultInfluxFlush, Block: true})
+	w, err := newBulkWriters(*influxURL, *influxDB, *influxToken, *writers)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "backfill: %v\n", err)
 		return 2
@@ -421,12 +422,7 @@ func backfillMain(args []string, getenv func(string) string, out io.Writer) int 
 
 	// done closes once the sender has delivered its last buffer; Close returns
 	// before that only when its wait ran out.
-	finished := true
-	select {
-	case <-w.done:
-	default:
-		finished = false
-	}
+	finished := w.finished()
 	switch {
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "backfill: %v\n", err)
