@@ -1427,7 +1427,8 @@
         }
 
         function start(lat, lng, modelUrl, hidden) {
-          var src = absUrl(modelUrl || 'models/newCar.glb');
+          // No car model until the new one lands: an empty src loads none.
+          var src = modelUrl ? absUrl(modelUrl) : '';
           last.lat = lat;
           last.lng = lng;
           snapMotion(lat, lng, last.heading);
@@ -1548,7 +1549,7 @@
           if (skipOsmWarm() || started || starting) {
             return;
           }
-          start(30.132792, -97.641144, 'models/newCar.glb', true);
+          start(30.132792, -97.641144, '', true);
         }
 
         function pose(lat, lng, heading, scale, range, tilt, follow) {

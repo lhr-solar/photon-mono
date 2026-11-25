@@ -146,6 +146,10 @@ enum class CarSlot : int { NewDyn = 0, NewCar = 1 };
 
 constexpr const char* kCarLabels[] = {"Dynamics car (new_dyn)", "Display car (newCar)"};
 constexpr const char* kCarUrls[] = {"models/new_dyn.glb", "models/newCar.glb"};
+// The car model is being replaced; until then no car model is fetched (newCar.glb
+// was 31 MB, loaded by the 3D scene and the map alike). The scene and the map
+// draw without a car.
+constexpr bool kCarModelsEnabled = false;
 constexpr const char* kCarNames[] = {"new_dyn.glb", "newCar.glb"};
 constexpr const char* kTrackUrl = "models/s26_simple_track.glb";
 
@@ -427,7 +431,7 @@ private:
     int lastDraws_ = 0;
     float modelRadius_ = 0.0f;
     float framedDistance_ = 0.0f;
-    char loadStatus_[128]{"loading newCar.glb"};
+    char loadStatus_[128]{"no car model"};
 
     const gl3d::LoadedModel& activeModel() const {
         if (displayed_ >= 0 && displayed_ < 2 && cars_[displayed_].ready) {
@@ -475,6 +479,10 @@ private:
             return;
         }
         if (cars_[i].ready || cars_[i].loading) {
+            return;
+        }
+        if (!kCarModelsEnabled) {
+            std::snprintf(loadStatus_, sizeof(loadStatus_), "no car model");
             return;
         }
         cars_[i].loading = true;
@@ -1040,7 +1048,7 @@ void drawScene3DView(ClientArena& arena, ImVec2 size, bool overlay, bool hostMap
             sStartLon = useLon;
             std::fprintf(stderr, "[maps] start %.6f %.6f haveFix=%d\n", useLat, useLon, gMaps.haveFix ? 1 : 0);
             std::fflush(stderr);
-            photon_maps3d_start(useLat, useLon, kCarUrls[car]);
+            photon_maps3d_start(useLat, useLon, kCarModelsEnabled ? kCarUrls[car] : "");
         }
     } else {
         sCar = -1;
