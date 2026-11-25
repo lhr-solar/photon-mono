@@ -489,12 +489,12 @@ photon::ui::PlotArrays gatherRawTile(const std::vector<double>& t, double period
 }
 
 void testRawGapsBreakLines() {
-    // Period 100 ms, a 700 ms hole between 1200 and 1900.
-    const auto holed = gatherRawTile({1000.0, 1100.0, 1200.0, 1900.0, 2000.0, 2100.0}, 100.0);
+    // Period 100 ms, a 1300 ms hole between 1200 and 2500 (holes under 1 s do not break).
+    const auto holed = gatherRawTile({1000.0, 1100.0, 1200.0, 2500.0, 2600.0, 2700.0}, 100.0);
     CHECK(holed.t.size() == 7);
     if (holed.t.size() == 7) {
         CHECK(std::isnan(holed.y[3]));
-        CHECK(holed.t[3] == 1550.0);
+        CHECK(holed.t[3] == 1850.0);
         CHECK(holed.y[2] == 3.0);
         CHECK(holed.y[4] == 4.0);
     }
@@ -502,14 +502,18 @@ void testRawGapsBreakLines() {
     const auto even = gatherRawTile({1000.0, 1100.0, 1200.0, 1300.0, 1400.0}, 100.0);
     CHECK(even.t.size() == 5);
     CHECK(nanCount(even.y) == 0);
+    // A 700 ms hole (a few missed frames) is under a second: the line holds.
+    const auto shortHole = gatherRawTile({1000.0, 1100.0, 1200.0, 1900.0, 2000.0, 2100.0}, 100.0);
+    CHECK(shortHole.t.size() == 6);
+    CHECK(nanCount(shortHole.y) == 0);
 
     // Period unknown (0): the limit is 3 x the median spacing, which is 100 ms here, so the hole breaks.
     const auto medianHole = gatherRawTile(
-        {1000.0, 1100.0, 1200.0, 1300.0, 1400.0, 2100.0, 2200.0, 2300.0, 2400.0}, 0.0);
+        {1000.0, 1100.0, 1200.0, 1300.0, 1400.0, 2700.0, 2800.0, 2900.0, 3000.0}, 0.0);
     CHECK(medianHole.t.size() == 10);
     if (medianHole.t.size() == 10) {
         CHECK(std::isnan(medianHole.y[5]));
-        CHECK(medianHole.t[5] == 1750.0);
+        CHECK(medianHole.t[5] == 2050.0);
     }
     const auto medianEven = gatherRawTile({1000.0, 1100.0, 1200.0, 1300.0, 1400.0, 1500.0, 1600.0, 1700.0, 1800.0}, 0.0);
     CHECK(medianEven.t.size() == 9);
@@ -530,7 +534,7 @@ void testRawGapsBreakLines() {
 }
 
 // Bucketed levels: a line breaks where neighbours are more than two bucket widths apart.
-// Bucket 10 ms, samples at 0, 10, 40 break between 10 and 40. The period is unknown here, so only
+// Bucket 10 ms, samples at 0, 10, 1500 break between 10 and 1500 (holes under 1 s do not break). The period is unknown here, so only
 // the bucket rule applies.
 void testBucketLevelBreaksAfterTwoBuckets() {
     TileCache cache;
@@ -539,7 +543,7 @@ void testBucketLevelBreaksAfterTwoBuckets() {
     CHECK(askWindow(cache, io, 0, 10000, 1000) == 1);
     CHECK(io.requests.back().level == 1);
     CHECK(io.requests.back().index == 0);
-    CHECK(cache.ingestPiece(bucketPiece(io.lastQid(), 1, 0, 0, kSealedLast, {0.0, 10.0, 40.0}, {1.0, 2.0, 3.0},
+    CHECK(cache.ingestPiece(bucketPiece(io.lastQid(), 1, 0, 0, kSealedLast, {0.0, 10.0, 1500.0}, {1.0, 2.0, 3.0},
                                         {0.0, 1.0, 2.0}, {2.0, 3.0, 4.0})));
     const auto plot = cache.gatherPlot(kId, 0, 10000, 1000);
     CHECK(plot.envelope);
@@ -548,11 +552,11 @@ void testBucketLevelBreaksAfterTwoBuckets() {
         CHECK(plot.t[0] == 0.0);
         CHECK(plot.t[1] == 10.0);
         CHECK(std::isnan(plot.y[2]));
-        CHECK(plot.t[2] == 25.0);
-        CHECK(plot.t[3] == 40.0);
+        CHECK(plot.t[2] == 755.0);
+        CHECK(plot.t[3] == 1500.0);
         CHECK(plot.y[3] == 3.0);
         CHECK(plot.yMin[3] == 2.0);
-        CHECK(plot.yMax[3] == 4.0);
+        CHECK(plot.yMax[3] == 4.0); 
     }
 
     // Neighbours within two buckets (0, 10, 20, 30) do not break.
@@ -568,7 +572,7 @@ void testBucketLevelBreaksAfterTwoBuckets() {
 
     // A signal sent every 40 ms in 10 ms buckets: neighbours are 40 ms apart, more
     // than two buckets, but that is the signal's own spacing, so the line holds.
-    // A real hole (500 ms) still breaks it.
+    // A real hole (1.2 s) still breaks it.
     TileCache sparse;
     configure(sparse);
     RecordingIO sparseIo;
@@ -579,10 +583,10 @@ void testBucketLevelBreaksAfterTwoBuckets() {
         t.push_back(ms);
         v.push_back(ms);
     }
-    t.push_back(900.0);
-    v.push_back(900.0);
-    t.push_back(940.0);
-    v.push_back(940.0);
+    t.push_back(1600.0);
+    v.push_back(1600.0);
+    t.push_back(1640.0);
+    v.push_back(1640.0);
     CHECK(sparse.ingestPiece(bucketPiece(sparseIo.lastQid(), 1, 0, 0, kSealedLast, t, v, v, v)));
     const auto sparsePlot = sparse.gatherPlot(kId, 0, 10000, 1000);
     CHECK(sparsePlot.t.size() == t.size() + 1);

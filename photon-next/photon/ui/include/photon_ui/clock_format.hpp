@@ -164,14 +164,18 @@ inline int formatPlotClock(double ms, char* buf, int size, void*) {
     unsigned hour = static_cast<unsigned>(stamp / 3600000);
     unsigned minute = static_cast<unsigned>((stamp / 60000) % 60);
     unsigned second = static_cast<unsigned>((stamp / 1000) % 60);
+    const unsigned fraction = static_cast<unsigned>(stamp % 1000);
     if (unixMsLooksLikeWall(stamp)) {
+        // Wall clock: 12-hour with AM/PM, as the titlebar and the LOGS drawer show it.
         std::tm tm{};
         if (!localTmFromUnixMs(stamp, tm)) return 0;
-        hour = static_cast<unsigned>(tm.tm_hour);
-        minute = static_cast<unsigned>(tm.tm_min);
-        second = static_cast<unsigned>(tm.tm_sec);
+        const int h12 = tm.tm_hour % 12 == 0 ? 12 : tm.tm_hour % 12;
+        const char* ampm = tm.tm_hour < 12 ? "AM" : "PM";
+        if (fraction != 0) {
+            return std::snprintf(buf, size, "%d:%02d:%02d.%03u %s", h12, tm.tm_min, tm.tm_sec, fraction, ampm);
+        }
+        return std::snprintf(buf, size, "%d:%02d:%02d %s", h12, tm.tm_min, tm.tm_sec, ampm);
     }
-    const unsigned fraction = static_cast<unsigned>(stamp % 1000);
     if (fraction != 0) {
         return std::snprintf(buf, size, "%02u:%02u:%02u.%03u", hour, minute, second, fraction);
     }

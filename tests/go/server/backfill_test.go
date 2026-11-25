@@ -458,9 +458,8 @@ func TestBackfillSplitGapSeparatesInterleavedDrives(t *testing.T) {
 		t.Fatal(err)
 	}
 	sidA, sidB := sessionID(time.UnixMilli(int64(a))), sessionID(time.UnixMilli(int64(b)))
-	if len(results) != 2 || results[0].SID != sidA || results[0].Records != 3 ||
-		results[1].SID != sidB || results[1].Records != 2 {
-		t.Fatalf("results %+v, want %s with 3 records and %s with 2", results, sidA, sidB)
+	if len(results) != 2 || results[0].SID != sidA || results[1].SID != sidB || results[0].Records != 5 {
+		t.Fatalf("results %+v, want %s (the run's 5 records) and %s", results, sidA, sidB)
 	}
 	lines := sink.lines(t)
 	got := map[string]int{}
@@ -497,5 +496,51 @@ func TestBackfillSplitGapSeparatesInterleavedDrives(t *testing.T) {
 	}
 	if len(results) != 1 || results[0].SID != "FALLBACK" || results[0].Records != 5 {
 		t.Errorf("without SplitGap: %+v", results)
+	}
+}
+
+// A stored record can hold batches of two drives (old segment files): its frames
+// go to the drive their own time belongs to, so neither drive's span reaches into
+// the other's.
+func TestBackfillSplitGapRoutesFramesOfOneRecord(t *testing.T) {
+	dir := writeFrameTestDBC(t)
+	a := uint64(time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC).UnixMilli())
+	b := a + 3*24*3600*1000 // three days later
+	dataDir, segDir := backfillDirs(t)
+	storeBuffers(t, dataDir, "FALLBACK",
+		frameBatch(a, testFrame{id: 100, data: plainData}),
+		append(frameBatch(a+1000, testFrame{id: 100, data: plainData}),
+			frameBatch(b, testFrame{id: 100, data: plainData})...),
+		frameBatch(b+1000, testFrame{id: 100, data: plainData}))
+	sink := &recordSink{}
+	results, err := runBackfill(backfillOptions{SegmentsDir: segDir, CAN: CANConfig{DBCDir: dir}, All: true,
+		SplitGap: 10 * time.Minute}, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidA, sidB := sessionID(time.UnixMilli(int64(a))), sessionID(time.UnixMilli(int64(b)))
+	if len(results) != 2 || results[0].SID != sidA || results[1].SID != sidB {
+		t.Fatalf("results %+v, want %s and %s", results, sidA, sidB)
+	}
+	lines := sink.lines(t)
+	got := map[string]int{}
+	for _, tag := range frameSessions(lines) {
+		got[tag]++
+	}
+	if got[sidA] != 2 || got[sidB] != 2 {
+		t.Errorf("frame rows per session %v, want 2 and 2", got)
+	}
+	for _, c := range []struct {
+		sid        string
+		start, end uint64
+	}{{sidA, a, a + 1000}, {sidB, b, b + 1000}} {
+		rows := rowsWithPrefix(lines, "session,id="+c.sid+" ")
+		if len(rows) == 0 {
+			t.Fatalf("no session row for %s", c.sid)
+		}
+		last := rows[len(rows)-1]
+		if want := fmt.Sprintf("start=%di,end=%di", c.start, c.end); !strings.Contains(last, want) {
+			t.Errorf("last session row %q, want %s", last, want)
+		}
 	}
 }

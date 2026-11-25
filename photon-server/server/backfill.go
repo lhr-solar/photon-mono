@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -170,113 +169,111 @@ func runBackfill(opts backfillOptions, sink lineSink) ([]backfillResult, error) 
 		return nil, nil
 	}
 
-	// open holds the session of each result being replayed, by its index. A run
-	// replays as one session, or with SplitGap as several parts whose sessions
-	// stay open together, since a part's records can sit between another's.
-	type replay struct {
+	// A run replays as one session. With SplitGap its frames are routed one by
+	// one to parts by their own time: a stored record can hold batches of several
+	// drives, so a record cannot be given to one part whole. Each frame joins the
+	// part whose span it is near, or starts one named by its time; every part's
+	// session stays open until the run ends.
+	type part struct {
 		fs     *frameSession
-		can    *canDecoder
-		lo, hi int64 // the part's batch times, ms; SplitGap only
+		idx    int   // into results
+		lo, hi int64 // frame times, ms
 	}
-	open := make(map[int]*replay)
-	var parts []int // the open parts of the run being replayed, as indexes into results
-	curRun := ""
-	finishAll := func() {
-		for i, r := range open {
-			r.fs.finish()
-			results[i].Frames = int64(r.can.dec.Stats.Frames)
-			results[i].BadClock = int64(r.can.badClock)
-			results[i].Repaired = int64(r.can.repaired)
-		}
-		clear(open)
-		parts = parts[:0]
-	}
-	start := func(i int) (*replay, error) {
+	var (
+		can      *canDecoder // the run being replayed; nil between runs
+		parts    []*part     // its parts with SplitGap
+		runFirst int         // the result of its first part
+		curRun   string
+	)
+	gap := opts.SplitGap.Milliseconds()
+	newSession := func(i int) *frameSession {
 		s := newFrameSessionID(results[i].SID, rowCounter{next: sink, rows: &results[i].Rows})
 		s.rev = rev
+		return s
+	}
+	finishRun := func() {
+		if can == nil {
+			return
+		}
+		if gap > 0 {
+			for _, pt := range parts {
+				pt.fs.finish()
+			}
+		} else {
+			can.session.finish()
+		}
+		// The decoder's counts are the run's: they go on its first result.
+		results[runFirst].Frames = int64(can.dec.Stats.Frames)
+		results[runFirst].BadClock = int64(can.badClock)
+		results[runFirst].Repaired = int64(can.repaired)
+		can, parts = nil, parts[:0]
+	}
+	startRun := func(i int) error {
 		cfg := opts.CAN
 		cfg.Decode = true
-		c, err := newCANDecoder(cfg, s)
-		if err != nil {
-			return nil, err
+		runFirst = i
+		if gap <= 0 {
+			c, err := newCANDecoder(cfg, newSession(i))
+			if err != nil {
+				return err
+			}
+			can = c
+			return nil
 		}
-		r := &replay{fs: s, can: c}
-		open[i] = r
-		parts = append(parts, i)
-		return r, nil
+		c, err := newCANDecoder(cfg, nil)
+		if err != nil {
+			return err
+		}
+		c.layouts = buildLayouts(c.catalog)
+		first := true // the run's own result is the first part's
+		c.route = func(tNS int64) *frameSession {
+			ms := tNS / nsPerMs
+			for _, pt := range parts {
+				if ms >= pt.lo-gap && ms <= pt.hi+gap {
+					pt.lo, pt.hi = min(pt.lo, ms), max(pt.hi, ms)
+					return pt.fs
+				}
+			}
+			j := i
+			if !first {
+				j = len(results)
+				results = append(results, backfillResult{})
+			}
+			first = false
+			results[j].SID = sessionID(time.UnixMilli(ms))
+			pt := &part{fs: newSession(j), idx: j, lo: ms, hi: ms}
+			parts = append(parts, pt)
+			return pt.fs
+		}
+		c.flushAll = func() {
+			for _, pt := range parts {
+				pt.fs.flush()
+			}
+		}
+		can = c
+		return nil
 	}
-	gap := opts.SplitGap.Milliseconds()
 	err = scanRuns(opts.SegmentsDir, func(run string, id MessageID, writeUnix uint32, payload []byte) error {
 		i, ok := selected[run]
 		if !ok {
 			return nil
 		}
-		if run != curRun {
-			finishAll()
+		if run != curRun || can == nil {
+			finishRun()
 			curRun = run
-		}
-		var r *replay
-		if gap > 0 {
-			if ts, ok := batchTimeMs(payload); ok {
-				// Join the part whose span this record is near, or start one named
-				// by this record's time.
-				for _, p := range parts {
-					if q := open[p]; ts >= q.lo-gap && ts <= q.hi+gap {
-						i, r = p, q
-						break
-					}
-				}
-				if r == nil {
-					if len(parts) > 0 {
-						i = len(results)
-						results = append(results, backfillResult{})
-					}
-					results[i].SID = sessionID(time.UnixMilli(ts))
-					var err error
-					if r, err = start(i); err != nil {
-						return err
-					}
-					r.lo, r.hi = ts, ts
-				}
-				r.lo, r.hi = min(r.lo, ts), max(r.hi, ts)
-			} else if len(parts) > 0 {
-				// No readable batch time: keep it with the part opened last.
-				i = parts[len(parts)-1]
-				r = open[i]
+			if err := startRun(i); err != nil {
+				return err
 			}
 		}
-		if r == nil {
-			if r = open[i]; r == nil {
-				var err error
-				if r, err = start(i); err != nil {
-					return err
-				}
-			}
-		}
-		results[i].Records++
+		results[runFirst].Records++
 		// The live check runs from the clock at decode time, a moment after the
 		// buffer was written. The write time is cut to whole seconds, so add one
 		// to get back to that moment.
-		r.can.decodeAt(payload, time.Unix(int64(writeUnix), 0).Add(time.Second))
+		can.decodeAt(payload, time.Unix(int64(writeUnix), 0).Add(time.Second))
 		return nil
 	})
-	finishAll()
+	finishRun()
 	return results, err
-}
-
-// batchTimeMs is the batch time of the first CANP v3 batch in payload, in ms.
-func batchTimeMs(payload []byte) (int64, bool) {
-	if len(payload) < canpHeaderSize {
-		return 0, false
-	}
-	if _, err := batchLength(payload); err != nil {
-		return 0, false
-	}
-	ts := int64(binary.BigEndian.Uint64(payload[12:20]))
-	if ts*nsPerMs < frameMinValidNS {
-		return 0, false
-	}
-	return ts, true
 }
 
 // rowCounter passes rows on to next, and adds their count to rows.

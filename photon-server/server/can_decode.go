@@ -33,6 +33,13 @@ type canDecoder struct {
 	session  *frameSession
 	layouts  map[uint32]*frameLayout
 	defsSent bool
+
+	// route, when set, picks the session of each frame by its time instead of
+	// session (backfill -split-gap: a stored record can hold batches of several
+	// drives), and flushAll flushes every session it has handed out.
+	route    func(tNS int64) *frameSession
+	flushAll func()
+	routed   map[*frameSession]bool // routed sessions whose signal_def rows are queued
 }
 
 // newCANDecoder loads the DBCs in cfg. The Decoder's rows still go nowhere; its
@@ -94,6 +101,9 @@ func (c *canDecoder) decodeAt(buf []byte, now time.Time) {
 	if c.session != nil {
 		c.session.flush()
 	}
+	if c.flushAll != nil {
+		c.flushAll()
+	}
 	s, p := c.dec.Stats, c.published
 	canStats.frames.Add(s.Frames - p.Frames)
 	canStats.rows.Add(s.Rows - p.Rows)
@@ -144,6 +154,25 @@ func (c *canDecoder) goodClock(id uint32, bus string, data []byte, tNS int64) {
 		id = wire
 	}
 	c.dec.Decode(id, bus, data, tNS)
+	if c.route != nil {
+		l := c.layouts[id]
+		if l == nil {
+			return
+		}
+		s := c.route(tNS)
+		if s == nil {
+			return
+		}
+		if !c.routed[s] {
+			if c.routed == nil {
+				c.routed = make(map[*frameSession]bool)
+			}
+			c.routed[s] = true
+			s.appendSignalDefs(c.catalog, tNS/nsPerMs)
+		}
+		s.appendFrame(l, data, tNS)
+		return
+	}
 	if c.session == nil {
 		return
 	}

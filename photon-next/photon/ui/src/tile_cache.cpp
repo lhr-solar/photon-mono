@@ -91,6 +91,9 @@ double lowSpacing(const std::vector<double>& t) {
     return *at;
 }
 
+// The shortest hole that breaks a plotted line, ms.
+constexpr double kMinGapMs = 1000.0;
+
 // Appends one tile's samples within [lo, hi]. periodMs is the signal's period
 // (0 unknown); bucketMs is the level's bucket width (0 for raw).
 void appendTile(PlotArrays& out, const Tile& tile, int level, double lo, double hi, double periodMs,
@@ -108,6 +111,13 @@ void appendTile(PlotArrays& out, const Tile& tile, int level, double lo, double 
         const double spacing = periodMs > 0.0 ? periodMs : lowSpacing(tile.t);
         bucketLimit = std::max(2.0 * bucketMs, 2.5 * spacing);
     }
+    // A line breaks only for a hole of more than kMinGapMs: on a lossy link single
+    // missed frames would otherwise cut the plot into dozens of pieces a minute,
+    // while a real dropout (a second or more without the signal) still shows.
+    if (limit > 0.0) {
+        limit = std::max(limit, kMinGapMs);
+    }
+    bucketLimit = std::max(bucketLimit, kMinGapMs);
     for (std::size_t k = 0; k < tile.t.size(); ++k) {
         const double t = tile.t[k];
         if (t < lo || t > hi) {
