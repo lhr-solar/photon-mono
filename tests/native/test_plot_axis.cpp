@@ -332,9 +332,9 @@ void runPlotAxisTests() {
         CHECK(limitValueZoom(118.128, 118.134, lo, hi));
         CHECK(lo == 118.0 && hi == 118.3);
         lo = -10.0;
-        hi = 10.0;  // current near zero, both signs: twenty times its range
+        hi = 10.0;  // current near zero, both signs: four times its range
         CHECK(limitValueZoom(-0.06, 0.04, lo, hi));
-        CHECK(hi - lo <= 0.1 * 20.0 + 1e-9);
+        CHECK(hi - lo <= 0.1 * 4.0 + 1e-9);
         lo = 200.0;
         hi = 201.0;  // dragged off the data, zoomed out: back over all of it
         CHECK(limitValueZoom(118.128, 118.134, lo, hi));
