@@ -348,10 +348,14 @@ inline bool limitValueZoom(double fitLo, double fitHi, double& lo, double& hi) {
         lo = mid - 0.5 * maxSpan;
         hi = mid + 0.5 * maxSpan;
     }
-    // The axis stays on the data: zoomed out, all of it is in view; zoomed in,
-    // the view cannot be dragged off it.
+    // The axis stays on the data, with a quarter of its range to spare either
+    // side: zoomed out, all of it is in view; zoomed in, the view cannot be
+    // dragged more than that past it.
+    const double buffer = 0.25 * fit;
+    fitLo -= buffer;
+    fitHi += buffer;
     const double span = hi - lo;
-    if (span >= fit) {
+    if (span >= fitHi - fitLo) {
         if (lo > fitLo) {
             lo = fitLo;
             hi = lo + span;
@@ -368,10 +372,10 @@ inline bool limitValueZoom(double fitLo, double fitHi, double& lo, double& hi) {
             lo = hi - span;
         }
     }
-    if (fitLo >= 0.0 && lo < 0.0) {
+    if (fitLo + buffer >= 0.0 && lo < 0.0) {
         hi -= lo;
         lo = 0.0;
-    } else if (fitHi <= 0.0 && hi > 0.0) {
+    } else if (fitHi - buffer <= 0.0 && hi > 0.0) {
         lo -= hi;
         hi = 0.0;
     }
@@ -387,13 +391,19 @@ inline double plotWheelZoomFactor(float wheel) {
 
 // Keeps a zoomed time window on a recorded run (runMin..runMax, Unix ms): the
 // widest window is the whole run, and a window is slid back inside it. Past the
-// run there is no data, and a window of a day turns the run into a sliver.
+// run there is no data, and a window of a day turns the run into a sliver. A 5%
+// margin is kept at each end.
 // Nothing changes when the run's span is unknown (runMax <= runMin).
 inline void fitWindowToRun(double runMin, double runMax, double& lo, double& hi) {
     if (!(runMax > runMin) || !std::isfinite(lo) || !std::isfinite(hi) || !(hi > lo)) {
         return;
     }
-    const double runSpan = std::max(runMax - runMin, 2000.0);
+    // 5% of the run to spare at each end, so its first and last samples are
+    // not drawn against the plot's edge.
+    const double margin = 0.05 * std::max(runMax - runMin, 2000.0);
+    runMin -= margin;
+    runMax += margin;
+    const double runSpan = runMax - runMin;
     const double span = std::min(hi - lo, runSpan);
     if (hi - lo > span) {
         const double mid = 0.5 * (lo + hi);

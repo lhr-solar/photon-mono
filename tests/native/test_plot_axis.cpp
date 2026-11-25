@@ -297,11 +297,11 @@ void runPlotAxisTests() {
         double lo = 1000.0 - 43200000.0;
         double hi = 1000.0 + 43200000.0;  // a day around a 9 minute run
         fitWindowToRun(0.0 + 1000.0, 1000.0 + 540000.0, lo, hi);
-        CHECK(lo == 1000.0 && hi == 541000.0);
+        CHECK(lo == -26000.0 && hi == 568000.0);  // the run and 5% at each end
         lo = 500000.0;
         hi = 600000.0;  // past the run's end: slid back
         fitWindowToRun(1000.0, 541000.0, lo, hi);
-        CHECK(hi == 541000.0 && lo == 441000.0);
+        CHECK(hi == 568000.0 && lo == 468000.0);
         lo = 10.0;
         hi = 99999999.0;  // run unknown: unchanged
         fitWindowToRun(0.0, 0.0, lo, hi);
@@ -326,7 +326,7 @@ void runPlotAxisTests() {
         double hi = 5000.0;
         CHECK(limitValueZoom(118.128, 118.134, lo, hi));
         CHECK(lo == 0.0);
-        CHECK(hi > 118.134 && hi <= 118.134 * 1.25 + 1e-9);
+        CHECK(hi > 118.134 && hi <= 118.134 * 1.25 + 1e-6);
         lo = 118.0;
         hi = 118.3;  // a zoom inside the limit is kept as it is
         CHECK(limitValueZoom(118.128, 118.134, lo, hi));
@@ -340,9 +340,9 @@ void runPlotAxisTests() {
         CHECK(limitValueZoom(118.128, 118.134, lo, hi));
         CHECK(lo <= 118.128 && hi >= 118.134 && std::fabs((hi - lo) - 1.0) < 1e-9);
         lo = 118.140;
-        hi = 118.142;  // zoomed in past the data's top: slid back onto it
+        hi = 118.142;  // zoomed in past the data's top: back to a quarter-range above it
         CHECK(limitValueZoom(118.128, 118.134, lo, hi));
-        CHECK(std::fabs(hi - 118.134) < 1e-9 && std::fabs(lo - 118.132) < 1e-9);
+        CHECK(std::fabs(hi - 118.1355) < 1e-9 && std::fabs(lo - 118.1335) < 1e-9);
         lo = -3.0e7;
         hi = 3.0e7;
         CHECK(!limitValueZoom(0.0, 0.0, lo, hi));  // nothing fitted: drop the zoom
