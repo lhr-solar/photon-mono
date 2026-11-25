@@ -1733,7 +1733,7 @@
         window.addEventListener('pointerup', function (ev) {
           window.photonPointerButtons = 0;
           var c = document.getElementById('canvas');
-          if (!c || !ev || ev.target === c || (ev.target && c.contains(ev.target))) return;
+          if (!c || !ev || !(ev.target instanceof Node) || ev.target === c || c.contains(ev.target)) return;
           try {
             var opts = {
               bubbles: true,
