@@ -364,6 +364,31 @@ inline double plotWheelZoomFactor(float wheel) {
     return std::clamp(f, 0.25, 4.0);
 }
 
+// Keeps a zoomed time window on a recorded run (runMin..runMax, Unix ms): the
+// widest window is the whole run, and a window is slid back inside it. Past the
+// run there is no data, and a window of a day turns the run into a sliver.
+// Nothing changes when the run's span is unknown (runMax <= runMin).
+inline void fitWindowToRun(double runMin, double runMax, double& lo, double& hi) {
+    if (!(runMax > runMin) || !std::isfinite(lo) || !std::isfinite(hi) || !(hi > lo)) {
+        return;
+    }
+    const double runSpan = std::max(runMax - runMin, 2000.0);
+    const double span = std::min(hi - lo, runSpan);
+    if (hi - lo > span) {
+        const double mid = 0.5 * (lo + hi);
+        lo = mid - 0.5 * span;
+        hi = lo + span;
+    }
+    if (lo < runMin) {
+        lo = runMin;
+        hi = lo + span;
+    }
+    if (hi > runMin + runSpan) {
+        hi = runMin + runSpan;
+        lo = hi - span;
+    }
+}
+
 inline constexpr float kPlotWindowMinSec = 2.0f;
 inline constexpr float kPlotWindowMaxSec = 86400.0f;
 inline constexpr double kPlotWindowMinMs = 2000.0;

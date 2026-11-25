@@ -292,6 +292,23 @@ void runPlotAxisTests() {
     }
 
     {
+        // A zoomed window stays on the run: at most the whole run, slid inside it.
+        using photon::ui::fitWindowToRun;
+        double lo = 1000.0 - 43200000.0;
+        double hi = 1000.0 + 43200000.0;  // a day around a 9 minute run
+        fitWindowToRun(0.0 + 1000.0, 1000.0 + 540000.0, lo, hi);
+        CHECK(lo == 1000.0 && hi == 541000.0);
+        lo = 500000.0;
+        hi = 600000.0;  // past the run's end: slid back
+        fitWindowToRun(1000.0, 541000.0, lo, hi);
+        CHECK(hi == 541000.0 && lo == 441000.0);
+        lo = 10.0;
+        hi = 99999999.0;  // run unknown: unchanged
+        fitWindowToRun(0.0, 0.0, lo, hi);
+        CHECK(lo == 10.0 && hi == 99999999.0);
+    }
+
+    {
         // Ctrl+wheel zoom step: a mouse notch halves or doubles the window; a
         // trackpad's small step zooms a little; nothing runs away.
         using photon::ui::plotWheelZoomFactor;

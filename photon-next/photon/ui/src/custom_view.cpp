@@ -1311,10 +1311,11 @@ void applySharedAbsoluteWindow(CustomView& view, double lo, double hi, bool keep
 }
 
 void scaleSharedWindow(CustomView& view, double anchorMs, double axisLo, double axisHi, double factor,
-                       bool absolute) {
+                       bool absolute, double runMin = 0.0, double runMax = 0.0) {
     double lo = axisLo;
     double hi = axisHi;
     zoomTimeWindowAround(anchorMs, lo, hi, factor);
+    fitWindowToRun(runMin, runMax, lo, hi);
     if (!sanitizePlotWindow(lo, hi)) {
         return;
     }
@@ -1748,6 +1749,14 @@ void CustomViews::drawPicker(UiContext& ui) {
 // In replay, a window that reaches back before the run's first sample starts at
 // it instead (still ending at the playhead), so a run just opened fills the plot
 // rather than showing minutes from before it began. At least 5 s are shown.
+// The pinned (replayed) run's span, or 0 when live.
+static double replayRunMinMs(UiContext& ui) {
+    return ui.arena.catalogPinned() ? static_cast<double>(ui.arena.tiles().runMinMs()) : 0.0;
+}
+static double replayRunMaxMs(UiContext& ui) {
+    return ui.arena.catalogPinned() ? static_cast<double>(ui.arena.tiles().runMaxMs()) : 0.0;
+}
+
 static void clampWindowToRun(UiContext& ui, double& xmin, double& xmax) {
     if (!ui.arena.catalogPinned()) {
         return;
@@ -1968,6 +1977,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
         if (cell.freeze && cell.viewMaxMs > cell.viewMinMs) {
             xmin = cell.viewMinMs;
             xmax = cell.viewMaxMs;
+            fitWindowToRun(replayRunMinMs(ui), replayRunMaxMs(ui), xmin, xmax);
         }
         std::vector<double> values;
         const auto maxPts = static_cast<std::uint32_t>(std::max(32.0f, size.x));
@@ -2009,7 +2019,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                 }
                 const double factor = plotWheelZoomFactor(ImGui::GetIO().MouseWheel);
                 const double anchor = clampToPlotAxis(plotTimeAtMouse(lo, hi), lo, hi);
-                scaleSharedWindow(active(), anchor, lo, hi, factor, true);
+                scaleSharedWindow(active(), anchor, lo, hi, factor, true, replayRunMinMs(ui), replayRunMaxMs(ui));
                 touchDirty();
                 ImGui::GetIO().MouseWheel = 0.0f;
             }
@@ -2044,6 +2054,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
         if (cell.freeze && cell.viewMaxMs > cell.viewMinMs) {
             xmin = cell.viewMinMs;
             xmax = cell.viewMaxMs;
+            fitWindowToRun(replayRunMinMs(ui), replayRunMaxMs(ui), xmin, xmax);
         }
         double viewMin = xmin;
         double viewMax = xmax;
@@ -2450,7 +2461,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                     }
                     const double factor = plotWheelZoomFactor(ImGui::GetIO().MouseWheel);
                     const double anchor = clampToPlotAxis(mouseT, lo, hi);
-                    scaleSharedWindow(active(), anchor, lo, hi, factor, true);
+                    scaleSharedWindow(active(), anchor, lo, hi, factor, true, replayRunMinMs(ui), replayRunMaxMs(ui));
                     touchDirty();
                     ImGui::GetIO().MouseWheel = 0.0f;
                     ImGui::GetIO().MouseWheelH = 0.0f;
