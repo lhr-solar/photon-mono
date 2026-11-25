@@ -159,50 +159,57 @@ inline int formatLocalClock(std::uint64_t ms, char* buf, std::size_t n,
     return std::snprintf(buf, n, "%d:%02d:%02d %s", hour, tm.tm_min, tm.tm_sec, ampm);
 }
 
-// ImPlot callback for value axes: plain numbers, never scientific notation. Large
-// values get thousands separators (2,500,000); smaller ones as many decimals as
-// their size needs, without trailing zeros (96.2, 0.125).
-inline int formatPlotValue(double v, char* buf, int size, void*) {
+// A plain number, never scientific notation, with thousands separators from
+// 10,000 up. decimals < 0 picks them from the value's size and drops trailing
+// zeros (96.2, 0.125); decimals >= 0 is exact, so ticks of one axis line up.
+inline int formatPlotNumber(double v, int decimals, char* buf, int size) {
     if (size <= 0) return 0;
     if (!std::isfinite(v)) return std::snprintf(buf, size, "%s", "");
     const double a = std::fabs(v);
-    if (a < 1e-12) return std::snprintf(buf, size, "0");
-    if (a >= 10000.0) {
-        // Whole number with thousands separators.
-        char digits[64];
-        const int n = std::snprintf(digits, sizeof(digits), "%.0f", a);
-        if (n <= 0 || n >= static_cast<int>(sizeof(digits))) return 0;
-        char out[96];
-        int o = 0;
-        if (v < 0.0) out[o++] = '-';
-        for (int i = 0; i < n; ++i) {
-            if (i > 0 && (n - i) % 3 == 0) out[o++] = ',';
-            out[o++] = digits[i];
-        }
-        out[o] = '\0';
-        return std::snprintf(buf, size, "%s", out);
+    const bool bySize = decimals < 0;
+    if (bySize) {
+        if (a < 1e-12) return std::snprintf(buf, size, "0");
+        decimals = a >= 100.0 ? 0 : a >= 10.0 ? 1 : a >= 1.0 ? 2 : a >= 0.01 ? 3 : a >= 0.001 ? 5 : 6;
     }
-    int decimals = 0;
-    if (a < 0.001) {
-        decimals = 6;
-    } else if (a < 0.01) {
-        decimals = 5;
-    } else if (a < 1.0) {
-        decimals = 3;
-    } else if (a < 10.0) {
-        decimals = 2;
-    } else if (a < 100.0) {
-        decimals = 1;
-    }
-    char tmp[64];
-    int n = std::snprintf(tmp, sizeof(tmp), "%.*f", decimals, v);
+    char tmp[96];
+    int n = std::snprintf(tmp, sizeof(tmp), "%.*f", decimals, a);
     if (n <= 0 || n >= static_cast<int>(sizeof(tmp))) return 0;
-    if (decimals > 0) {
+    if (bySize && decimals > 0) {
         while (n > 0 && tmp[n - 1] == '0') tmp[--n] = '\0';
         if (n > 0 && tmp[n - 1] == '.') tmp[--n] = '\0';
     }
-    if (std::strcmp(tmp, "-0") == 0) return std::snprintf(buf, size, "0");
-    return std::snprintf(buf, size, "%s", tmp);
+    // Thousands separators in the whole part.
+    const char* dot = std::strchr(tmp, '.');
+    const int whole = dot != nullptr ? static_cast<int>(dot - tmp) : n;
+    char out[128];
+    int o = 0;
+    bool allZero = true;
+    for (int i = 0; i < n; ++i) {
+        if (tmp[i] >= '1' && tmp[i] <= '9') allZero = false;
+    }
+    if (v < 0.0 && !allZero) out[o++] = '-';
+    for (int i = 0; i < n && o < static_cast<int>(sizeof(out)) - 2; ++i) {
+        if (i < whole && i > 0 && a >= 10000.0 && (whole - i) % 3 == 0) out[o++] = ',';
+        out[o++] = tmp[i];
+    }
+    out[o] = '\0';
+    return std::snprintf(buf, size, "%s", out);
+}
+
+// ImPlot callback for value axes with no range at hand: decimals by size.
+inline int formatPlotValue(double v, char* buf, int size, void*) {
+    return formatPlotNumber(v, -1, buf, size);
+}
+
+// The decimals that tell apart the ticks of an axis showing [lo, hi] (in the
+// axis's unit): from the spacing of about five ticks, so 99.995..100.005 reads
+// 99.996, 99.998, ... rather than 100 six times. -1 when the range is unknown.
+inline int axisDecimals(double lo, double hi) {
+    const double span = hi - lo;
+    if (!std::isfinite(span) || span <= 0.0) return -1;
+    const double step = span / 5.0;
+    const int d = static_cast<int>(std::ceil(-std::log10(step)));
+    return std::clamp(d, 0, 6);
 }
 
 // A value axis in a larger SI unit: an axis whose values reach the thousands in
@@ -237,10 +244,17 @@ inline UnitScale chooseUnitScale(const std::string& unit, double lo, double hi) 
     return s;
 }
 
-// formatPlotValue for an axis in a scaled unit: data points to the divisor.
+// How one value axis prints its ticks: divided by div (1000 for km from m) with
+// decimals as axisDecimals chose them (-1: by size).
+struct AxisFormat {
+    double div = 1.0;
+    int decimals = -1;
+};
+
+// ImPlot callback for a value axis: data points to its AxisFormat.
 inline int formatPlotValueScaled(double v, char* buf, int size, void* data) {
-    const double div = data != nullptr ? *static_cast<const double*>(data) : 1.0;
-    return formatPlotValue(div != 0.0 ? v / div : v, buf, size, nullptr);
+    const AxisFormat f = data != nullptr ? *static_cast<const AxisFormat*>(data) : AxisFormat{};
+    return formatPlotNumber(f.div != 0.0 ? v / f.div : v, f.decimals, buf, size);
 }
 
 // ImPlot callback: show meaningful clock ticks rather than rounded epoch values.
@@ -258,7 +272,12 @@ inline int formatPlotClock(double ms, char* buf, int size, void*) {
         const int h12 = tm.tm_hour % 12 == 0 ? 12 : tm.tm_hour % 12;
         const char* ampm = tm.tm_hour < 12 ? "AM" : "PM";
         if (fraction != 0) {
-            return std::snprintf(buf, size, "%d:%02d:%02d.%03u %s", h12, tm.tm_min, tm.tm_sec, fraction, ampm);
+            // Sub-second ticks sit close together: no AM/PM (the whole-second ticks
+            // beside them carry it) and no trailing zeros, so labels do not overlap.
+            char ms[8];
+            int n = std::snprintf(ms, sizeof(ms), "%03u", fraction);
+            while (n > 1 && ms[n - 1] == '0') ms[--n] = '\0';
+            return std::snprintf(buf, size, "%d:%02d:%02d.%s", h12, tm.tm_min, tm.tm_sec, ms);
         }
         return std::snprintf(buf, size, "%d:%02d:%02d %s", h12, tm.tm_min, tm.tm_sec, ampm);
     }

@@ -2168,12 +2168,17 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                     plotValueAxisFlags(true, !label2) | ImPlotAxisFlags_AuxDefault);
             }
             ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotTime);
-            // The divisors must outlive EndPlot, which formats the ticks.
-            axisDiv_[0] = scale1.div;
-            axisDiv_[1] = scale2.div;
-            ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValueScaled, &axisDiv_[0]);
+            // The formats must outlive EndPlot, which formats the ticks. Decimals
+            // follow the tick spacing of the range shown, in the axis's unit.
+            const double lo1 = user1 ? cell.yUserLo : ymin;
+            const double hi1 = user1 ? cell.yUserHi : ymax;
+            const double lo2 = user2 ? cell.yUserRightLo : ymin2;
+            const double hi2 = user2 ? cell.yUserRightHi : ymax2;
+            axisFmt_[0] = {scale1.div, (user1 || haveY) ? axisDecimals(lo1 / scale1.div, hi1 / scale1.div) : -1};
+            axisFmt_[1] = {scale2.div, (user2 || haveY2) ? axisDecimals(lo2 / scale2.div, hi2 / scale2.div) : -1};
+            ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValueScaled, &axisFmt_[0]);
             if (dualY) {
-                ImPlot::SetupAxisFormat(ImAxis_Y2, formatPlotValueScaled, &axisDiv_[1]);
+                ImPlot::SetupAxisFormat(ImAxis_Y2, formatPlotValueScaled, &axisFmt_[1]);
             }
             auto setX = [](double a, double b) {
                 if (sanitizePlotWindow(a, b)) {

@@ -254,9 +254,22 @@ void runPlotAxisTests() {
         using photon::ui::formatPlotValueScaled;
         const auto km = chooseUnitScale("m", 0.0, 12000.0);
         CHECK(km.unit == "km" && km.div == 1e3);
-        double div = km.div;
-        formatPlotValueScaled(12000.0, buf, static_cast<int>(sizeof(buf)), &div);
+        photon::ui::AxisFormat kmFmt{km.div, photon::ui::axisDecimals(0.0, 12.0)};
+        formatPlotValueScaled(12000.0, buf, static_cast<int>(sizeof(buf)), &kmFmt);
         CHECK(std::string(buf) == "12");
+
+        // Decimals follow the tick spacing, not the size: a 0.01 V wide axis at
+        // 100 V tells its ticks apart instead of reading 100 six times.
+        using photon::ui::axisDecimals;
+        CHECK(axisDecimals(99.995, 100.005) == 3);
+        photon::ui::AxisFormat tight{1.0, axisDecimals(99.995, 100.005)};
+        formatPlotValueScaled(100.002, buf, static_cast<int>(sizeof(buf)), &tight);
+        CHECK(std::string(buf) == "100.002");
+        CHECK(axisDecimals(0.0, 140.0) == 0);
+        CHECK(axisDecimals(0.0, 1.0) == 1);
+        photon::ui::AxisFormat big{1.0, 0};
+        formatPlotValueScaled(-12345.0, buf, static_cast<int>(sizeof(buf)), &big);
+        CHECK(std::string(buf) == "-12,345");
         CHECK(chooseUnitScale("W", -2500.0, 100.0).unit == "kW");
         CHECK(chooseUnitScale("Wh", 0.0, 3.2e6).unit == "MWh");
         CHECK(chooseUnitScale("V", 0.0, 140.0).unit == "V");      // below a thousand: unchanged
@@ -270,6 +283,10 @@ void runPlotAxisTests() {
         char buf[48]{};
         formatPlotClock(1757088000000.0, buf, static_cast<int>(sizeof(buf)), nullptr);
         CHECK(std::strstr(buf, " AM") != nullptr || std::strstr(buf, " PM") != nullptr);
+        // A sub-second tick: no AM/PM, no trailing zeros.
+        formatPlotClock(1757088000200.0, buf, static_cast<int>(sizeof(buf)), nullptr);
+        CHECK(std::strstr(buf, "M") == nullptr);
+        CHECK(std::strstr(buf, ".2") != nullptr && std::strstr(buf, ".200") == nullptr);
         formatPlotClock(3661000.0, buf, static_cast<int>(sizeof(buf)), nullptr);
         CHECK(std::strcmp(buf, "01:01:01") == 0);  // elapsed time, not a wall clock
     }
