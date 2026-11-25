@@ -606,4 +606,27 @@ std::ptrdiff_t GopRing::keyframeAtOrBefore(std::uint64_t videoMs) const {
     return best;
 }
 
+bool GopRing::pictureHoleAt(std::uint64_t videoMs, std::uint64_t minHoleMs, std::uint64_t& fromMs,
+                            std::uint64_t& toMs) const {
+    bool haveBefore = false;
+    std::uint64_t before = 0;
+    for (const BufferedNal& n : nals_) {
+        if ((n.flags & kNalFlagConfig) != 0) {
+            continue;
+        }
+        if (n.videoMs <= videoMs) {
+            before = n.videoMs;
+            haveBefore = true;
+            continue;
+        }
+        if (!haveBefore || n.videoMs - before < minHoleMs) {
+            return false;
+        }
+        fromMs = before;
+        toMs = n.videoMs;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace photon::vidx

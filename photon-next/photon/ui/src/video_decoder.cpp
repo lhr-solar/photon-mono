@@ -553,6 +553,25 @@ VideoDecoder::~VideoDecoder() {
 
 bool VideoDecoder::supported() const { return photon_video_supported() != 0; }
 
+namespace {
+// Pictures this far apart are frames lost on the camera link (the camera sends
+// 12 to 30 a second), shown as such rather than as a frozen picture.
+constexpr std::uint64_t kLostFramesMs = 300;
+}  // namespace
+
+bool VideoDecoder::lostFramesAtCursor(std::uint64_t& spanMs) const {
+    if (mode_ == vidx::PlaybackMode::Live || lastCursorVideoMs_ == 0) {
+        return false;
+    }
+    std::uint64_t from = 0;
+    std::uint64_t to = 0;
+    if (!ring_.pictureHoleAt(lastCursorVideoMs_, kLostFramesMs, from, to)) {
+        return false;
+    }
+    spanMs = to - from;
+    return true;
+}
+
 bool VideoDecoder::hasVideoAt(std::uint64_t videoMs) const {
     if (videoMs == 0 || ring_.nals().empty()) {
         return false;
@@ -1204,6 +1223,24 @@ static void drawVideoGapOverlay(const ClientArena& arena, ImVec2 a, ImVec2 b) {
     dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), theme::u32(theme::mutedFg()), text.c_str());
 }
 
+// Frames lost on the camera link: the last picture holds, marked so a frozen
+// picture does not pass for a still car. A corner badge, not a blank, as the
+// picture is still the latest from this time.
+static void drawLostFramesBadge(const ClientArena& arena, ImVec2 a) {
+    std::uint64_t spanMs = 0;
+    if (arena.video.gap || !videoDecoder().lostFramesAtCursor(spanMs)) {
+        return;
+    }
+    char text[64];
+    std::snprintf(text, sizeof(text), "Frames lost (%.1f s)", static_cast<double>(spanMs) / 1000.0);
+    const ImVec2 ts = ImGui::CalcTextSize(text);
+    const ImVec2 p(a.x + 8.0f, a.y + 8.0f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + ts.x + 16.0f, p.y + ts.y + 10.0f),
+                      theme::u32(theme::withAlpha(theme::background(), 0.85f)), 5.0f);
+    dl->AddText(ImVec2(p.x + 8.0f, p.y + 5.0f), theme::u32(theme::warning()), text);
+}
+
 static void drawVideoAndHud(ClientArena& arena, ImVec2 avail) {
     const float gap = 12.0f;
     const float hudW = std::clamp(std::min(avail.y * 0.48f, 252.0f), 200.0f, 268.0f);
@@ -1212,6 +1249,7 @@ static void drawVideoAndHud(ClientArena& arena, ImVec2 avail) {
     const float videoW = side ? avail.x - hudW - gap : avail.x;
     drawVideoImage(ImVec2(videoW, avail.y));
     drawVideoGapOverlay(arena, origin, ImVec2(origin.x + videoW, origin.y + avail.y));
+    drawLostFramesBadge(arena, origin);
     if (side) {
         const ImVec2 a(origin.x + videoW + gap, origin.y);
         const ImVec2 b(origin.x + avail.x, origin.y + avail.y);

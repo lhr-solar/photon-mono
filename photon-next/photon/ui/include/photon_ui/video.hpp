@@ -78,6 +78,10 @@ public:
     std::uint64_t releasedMs() const { return releasedMs_; }
     std::size_t bufferedBytes() const { return ring_.bytes(); }
     std::uint64_t bufferedNewestMs() const { return ring_.newestMs(); }
+    // In replay, true while the cursor is in a stretch of lost frames (pictures
+    // at least kLostFramesMs apart), with the stretch's length; the last picture
+    // holds meanwhile.
+    bool lostFramesAtCursor(std::uint64_t& spanMs) const;
 
 private:
     unsigned tex_ = 0;
