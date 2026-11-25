@@ -94,11 +94,17 @@ bool ChartGrid::draw(const std::vector<GridPanel>& panels, ImVec2 size, bool loc
             const auto preview = reflowGrid(snapshot_, active_, candidate_);
             candidate_ = preview[active_].rect;
             restore(panels, preview);
-            // Scroll while moving toward a board edge, without moving its origin.
+            // Scroll while the pointer is at the board's visible top or bottom
+            // edge. The edges are the window's, not the content origin's: once
+            // the board is scrolled the origin sits above the window, and a
+            // bottom edge measured from it covered most of the board, so a drag
+            // upward kept scrolling down.
             const float edge = 32.0f;
-            if (mouse.y > origin.y + avail.y - edge)
-                ImGui::SetScrollY(scroll.y + 8.0f);
-            else if (mouse.y < origin.y + edge)
+            const float viewTop = ImGui::GetWindowPos().y;
+            const float viewBottom = viewTop + ImGui::GetWindowSize().y;
+            if (mouse.y > viewBottom - edge)
+                ImGui::SetScrollY(std::min(ImGui::GetScrollMaxY(), scroll.y + 8.0f));
+            else if (mouse.y < viewTop + edge)
                 ImGui::SetScrollY(std::max(0.0f, scroll.y - 8.0f));
         }
     }
