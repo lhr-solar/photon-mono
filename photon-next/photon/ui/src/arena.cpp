@@ -582,17 +582,21 @@ void ClientArena::maybePrimeHistory(HistoryIO& io) {
     }
     std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-    // The cursor's raw tiles: urgent for the mapped signals the readouts use, priming
-    // for the rest. want() is a lookup for tiles already here, so this runs every frame.
+    // The cursor's raw tiles for every mapped readout are urgent: they are the values
+    // on screen when a run opens. want() is a lookup for tiles already here, so this
+    // runs every frame.
     const std::uint64_t cursor = effectiveCursorMs();
     tiles_.requestCursorWindow(io, urgent, cursor);
-    tiles_.primeStartup(io, ids, cursor);
+    tiles_.requestCursorWindow(io, ids, cursor);
     if (catalogPinned() && !urgent.empty()) {
-        // The cell pack reads the last three minutes at the playhead.
+        // The cell pack reads the last three minutes at the playhead, behind the
+        // readouts (not urgent), and never from before the run: at a run's start that
+        // was 18 empty raw tiles per cell signal ahead of every value on the Pit.
         constexpr std::uint64_t kCellWindowMs = 180000;
-        const std::uint64_t from = cursor > kCellWindowMs ? cursor - kCellWindowMs : tiles_.runMinMs();
+        std::uint64_t from = cursor > kCellWindowMs ? cursor - kCellWindowMs : 0;
+        from = std::max(from, tiles_.runMinMs());
         if (cursor > from) {
-            tiles_.requestWindow(io, urgent, from, cursor, 0, false);
+            tiles_.requestWindow(io, urgent, from, cursor, 0, false, false);
         }
     }
 }

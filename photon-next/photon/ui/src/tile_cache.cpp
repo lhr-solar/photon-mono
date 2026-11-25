@@ -405,7 +405,7 @@ void TileCache::want(HistoryIO& io, std::uint32_t signalId, int level, std::int6
 }
 
 void TileCache::requestWindow(HistoryIO& io, std::span<const std::uint32_t> signalIds, std::uint64_t fromMs,
-                              std::uint64_t toMs, std::uint32_t pixels, bool dragging) {
+                              std::uint64_t toMs, std::uint32_t pixels, bool dragging, bool urgent) {
     if (dragging || !levels_.valid() || runId_.empty() || toMs < fromMs) {
         return;
     }
@@ -417,7 +417,7 @@ void TileCache::requestWindow(HistoryIO& io, std::span<const std::uint32_t> sign
     }
     for (const std::uint32_t id : signalIds) {
         for (std::int64_t i = i1; i >= i0; --i) {
-            want(io, id, level, i, true);
+            want(io, id, level, i, urgent);
         }
     }
 }

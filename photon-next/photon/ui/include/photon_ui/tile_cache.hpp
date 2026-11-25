@@ -128,9 +128,10 @@ public:
     void clearRingOldest() { ringOldest_.clear(); }
 
     // Requests the tiles covering [fromMs, toMs] at the level that fits pixels
-    // (chooseLevel). Nothing is sent while dragging.
+    // (chooseLevel). Nothing is sent while dragging. urgent false queues them
+    // behind the urgent requests, for history nobody is looking at yet.
     void requestWindow(HistoryIO& io, std::span<const std::uint32_t> signalIds, std::uint64_t fromMs,
-                       std::uint64_t toMs, std::uint32_t pixels, bool dragging);
+                       std::uint64_t toMs, std::uint32_t pixels, bool dragging, bool urgent = true);
     // The raw tile at cursorMs (and the one before it when the cursor is near its start).
     void requestCursorWindow(HistoryIO& io, std::span<const std::uint32_t> signalIds, std::uint64_t cursorMs);
     // Priming at startup: the cursor's raw tiles, not urgent.

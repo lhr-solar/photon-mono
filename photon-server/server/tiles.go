@@ -126,7 +126,7 @@ func (h *hub) listRuns(ctx context.Context) []byte {
 			return encodeV2(v2Error{Type: "error", Code: "runs", Message: err.Error()})
 		}
 		live := h.liveRun()
-		secs := h.coverage.get(ctx, h.querier)
+		secs := h.coverage.get(h.querier)
 		for _, row := range rows {
 			r, err := sessionRun(row, live)
 			if err != nil {
@@ -145,43 +145,62 @@ func (h *hub) listRuns(ctx context.Context) []byte {
 // row: the seconds in which some message arrived.
 const coverageQuery = `SELECT session, count(DISTINCT date_bin(INTERVAL '1 second', time, TIMESTAMP '1970-01-01T00:00:00Z')) AS secs FROM rollup_1s GROUP BY session`
 
-// coverageMaxAge is how long the seconds-with-data counts are reused before the
-// runs list asks InfluxDB again. The query reads every rollup row (well under a
-// second for months of runs), and the clients refresh the list every 30 s.
+// coverageMaxAge is how long the seconds-with-data counts are reused before they
+// are counted again. The count reads every rollup row (well under a second for
+// months of runs when InfluxDB is idle), and the clients refresh the list every 30 s.
 const coverageMaxAge = time.Minute
+
+// coverageTimeout bounds one count. It runs in the background, so a busy InfluxDB
+// (a backfill writing) only delays the coverage, never the runs list.
+const coverageTimeout = 2 * time.Minute
 
 // runCoverage caches the seconds with data per run, shared by every client.
 type runCoverage struct {
-	mu   sync.Mutex
-	at   time.Time
-	secs map[string]int64
+	mu       sync.Mutex
+	at       time.Time
+	secs     map[string]int64
+	counting bool
 }
 
-// get returns the seconds with data per run, querying again when the counts are
-// older than coverageMaxAge. A failed query keeps the old counts (or none).
-func (c *runCoverage) get(ctx context.Context, q *influxQuerier) map[string]int64 {
+// get returns the seconds with data per run as last counted (nil before the first
+// count), at once. When the counts are older than coverageMaxAge it starts a new
+// count in the background, one at a time; a failed count keeps the old ones.
+func (c *runCoverage) get(q *influxQuerier) map[string]int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.secs != nil && time.Since(c.at) < coverageMaxAge {
-		return c.secs
+	if !c.counting && (c.secs == nil || time.Since(c.at) >= coverageMaxAge) {
+		c.counting = true
+		go c.count(q)
 	}
+	return c.secs
+}
+
+// count runs the coverage query and stores its result.
+func (c *runCoverage) count(q *influxQuerier) {
+	ctx, cancel := context.WithTimeout(context.Background(), coverageTimeout)
+	defer cancel()
 	rows, err := q.query(ctx, coverageQuery, nil)
-	if err != nil {
-		if !errors.Is(err, errNoData) {
-			log.Printf("[photon-server] runs: coverage query failed: %v", err)
+	var secs map[string]int64
+	if err == nil {
+		secs = make(map[string]int64, len(rows))
+		for _, row := range rows {
+			id, err1 := rowString(row, "session")
+			n, err2 := rowInt(row, "secs")
+			if err1 == nil && err2 == nil {
+				secs[id] = n
+			}
 		}
-		return c.secs
+	} else if !errors.Is(err, errNoData) {
+		log.Printf("[photon-server] runs: coverage query failed: %v", err)
 	}
-	secs := make(map[string]int64, len(rows))
-	for _, row := range rows {
-		id, err1 := rowString(row, "session")
-		n, err2 := rowInt(row, "secs")
-		if err1 == nil && err2 == nil {
-			secs[id] = n
-		}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.counting = false
+	if secs != nil {
+		c.secs = secs
 	}
-	c.secs, c.at = secs, time.Now()
-	return secs
+	// A failed count also waits coverageMaxAge before the next try.
+	c.at = time.Now()
 }
 
 // runCoverageShare is n seconds with data over a run from startMS to endMS, at most

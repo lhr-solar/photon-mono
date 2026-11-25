@@ -359,24 +359,35 @@ func TestRunsListOldSessionWithoutRevIsZero(t *testing.T) {
 	}
 }
 
+// coverageRows is the session rows the coverage tests list.
+func coverageRows() string {
+	nl := "\n"
+	return `{"id":"run-full","dbc_label":"A","dbc_sha":"a","start":0,"end":9999,"rev":1}` + nl +
+		`{"id":"run-gappy","dbc_label":"A","dbc_sha":"a","start":20000,"end":29999,"rev":1}` + nl +
+		`{"id":"run-none","dbc_label":"A","dbc_sha":"a","start":40000,"end":49999,"rev":1}` + nl +
+		`{"id":"` + tileTestRun + `","dbc_label":"A","dbc_sha":"a","start":60000,"end":69999,"rev":1}` + nl
+}
+
 // Each run but the live one carries the share of its seconds that have data,
-// from the rollup_1s rows: low for a run that is missing frames. The counts are
-// cached, so a second runs_list does not query them again.
+// from the rollup_1s rows: low for a run that is missing frames. The count runs in
+// the background, so it shows on a later runs list, and is reused, not counted
+// again for every list.
 func TestRunsListCoverage(t *testing.T) {
+	nl := "\n"
 	f := &fakeQueries{reply: func(_ context.Context, q fakeQuery) (int, string) {
 		if strings.Contains(q.SQL, "FROM rollup_1s") {
-			return http.StatusOK, `{"session":"run-full","secs":11}` + "\n" +
-				`{"session":"run-gappy","secs":3}` + "\n" +
-				`{"session":"` + tileTestRun + `","secs":1}` + "\n"
+			return http.StatusOK, `{"session":"run-full","secs":11}` + nl +
+				`{"session":"run-gappy","secs":3}` + nl +
+				`{"session":"` + tileTestRun + `","secs":1}` + nl
 		}
-		return http.StatusOK,
-			`{"id":"run-full","dbc_label":"A","dbc_sha":"a","start":0,"end":9999,"rev":1}` + "\n" +
-				`{"id":"run-gappy","dbc_label":"A","dbc_sha":"a","start":20000,"end":29999,"rev":1}` + "\n" +
-				`{"id":"run-none","dbc_label":"A","dbc_sha":"a","start":40000,"end":49999,"rev":1}` + "\n" +
-				`{"id":"` + tileTestRun + `","dbc_label":"A","dbc_sha":"a","start":60000,"end":69999,"rev":1}` + "\n"
+		return http.StatusOK, coverageRows()
 	}}
 	conn := tileConn(t, newTileHub(t, f, fixedLive(tileTestRun)))
-	for i := 0; i < 2; i++ {
+	// 11 seconds over a 10 s run is capped at 1; 3 of 10 is 0.3; a run with no
+	// rollup rows and the live run carry none.
+	want := map[string]float64{"run-full": 1, "run-gappy": 0.3, "run-none": 0, tileTestRun: 0}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
 		sendV2(t, conn, map[string]any{"type": "runs_list"})
 		var reply runsReply
 		readInto(t, conn, &reply)
@@ -384,14 +395,18 @@ func TestRunsListCoverage(t *testing.T) {
 		for _, r := range reply.Runs {
 			got[r.ID] = r.Coverage
 		}
-		// 11 seconds over a 10 s run is capped at 1; 3 of 10 is 0.3; a run with no
-		// rollup rows and the live run carry none.
-		want := map[string]float64{"run-full": 1, "run-gappy": 0.3, "run-none": 0, tileTestRun: 0}
-		for id, w := range want {
-			if got[id] != w {
-				t.Fatalf("pass %d: coverage %v, want %v", i, got, want)
+		if got["run-full"] != 0 {
+			for id, w := range want {
+				if got[id] != w {
+					t.Fatalf("coverage %v, want %v", got, want)
+				}
 			}
+			break
 		}
+		if time.Now().After(deadline) {
+			t.Fatal("no coverage on the runs list within 5 s")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	n := 0
 	for _, q := range f.queries() {
@@ -400,7 +415,33 @@ func TestRunsListCoverage(t *testing.T) {
 		}
 	}
 	if n != 1 {
-		t.Fatalf("%d coverage queries for two runs lists, want 1 (cached)", n)
+		t.Fatalf("%d coverage queries, want 1 (counted once, then reused)", n)
+	}
+}
+
+// A slow coverage count (InfluxDB busy with a backfill) must not hold up the runs
+// list: the list comes at once, without coverage.
+func TestRunsListDoesNotWaitForCoverage(t *testing.T) {
+	f := &fakeQueries{reply: func(ctx context.Context, q fakeQuery) (int, string) {
+		if strings.Contains(q.SQL, "FROM rollup_1s") {
+			select {
+			case <-time.After(3 * time.Second):
+			case <-ctx.Done():
+			}
+			return http.StatusOK, ""
+		}
+		return http.StatusOK, coverageRows()
+	}}
+	conn := tileConn(t, newTileHub(t, f, fixedLive(tileTestRun)))
+	began := time.Now()
+	sendV2(t, conn, map[string]any{"type": "runs_list"})
+	var reply runsReply
+	readInto(t, conn, &reply)
+	if took := time.Since(began); took > time.Second {
+		t.Fatalf("runs list took %v behind a slow coverage count", took)
+	}
+	if len(reply.Runs) != 4 {
+		t.Fatalf("runs %+v, want 4", reply.Runs)
 	}
 }
 
