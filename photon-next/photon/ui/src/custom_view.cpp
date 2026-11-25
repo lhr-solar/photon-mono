@@ -1462,6 +1462,17 @@ void CustomViews::drawToolbar(UiContext& ui) {
         plotPanCell_ = -1;
         markDirty();
     }
+    // Plot cards move by their header and resize by their corner while the
+    // layout is unlocked; locked, a stray drag cannot rearrange them.
+    ImGui::SameLine();
+    if (shellButton(active().locked ? "Unlock layout" : "Lock layout", !active().locked, "lock-layout")) {
+        active().locked = !active().locked;
+        markDirty();
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(active().locked ? "Let the plot cards be moved and resized"
+                                          : "Drag a card by its header, resize it by its corner");
+    }
     ImGui::PopStyleVar();
     ImGui::Dummy(ImVec2(0.0f, 6.0f));
 

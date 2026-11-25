@@ -78,7 +78,7 @@ struct CustomView {
     int columns = kGridCols;
     float rowHeight = kGridRowH;
     float gap = 10.0f;
-    bool locked = true;
+    bool locked = false;  // true: the cards cannot be moved or resized
     std::vector<ViewCell> cells;
 };
 
