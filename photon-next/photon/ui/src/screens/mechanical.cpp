@@ -86,6 +86,7 @@ void timePlot(const char* id, const char* yLabel, double start, double end,
               const std::vector<std::pair<const char*, Series>>& lines, ImVec2 size) {
     if (!ImPlot::BeginPlot((std::string("##") + id).c_str(), size)) return;
     ImPlot::SetupAxes("Time", yLabel, ImPlotAxisFlags_None, ImPlotAxisFlags_Lock | ImPlotAxisFlags_AutoFit);
+    ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
     ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotClock);
     ImPlot::SetupAxisLimits(ImAxis_X1, start, end, ImPlotCond_Once);
     const bool any =
@@ -99,6 +100,8 @@ void timePlot(const char* id, const char* yLabel, double start, double end,
 void histogram(const char* id, const Series& s, ImVec2 size) {
     if (!ImPlot::BeginPlot((std::string("##") + id).c_str(), size)) return;
     ImPlot::SetupAxes("Value", "Count");
+    ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotValue);
+    ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
     if (!s.v.empty()) {
         ImPlot::PlotHistogram("Samples", s.v.data(), static_cast<int>(s.v.size()), 30);
     } else {
@@ -205,6 +208,8 @@ void MechanicalScreen::draw(UiContext& ui) {
                      }
                      if (ImPlot::BeginPlot("##power-throttle", size)) {
                          ImPlot::SetupAxes("Motor power command %", "Throttle %");
+                         ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotValue);
+                         ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
                          if (!x.empty())
                              ImPlot::PlotScatter("Samples", x.data(), y.data(), static_cast<int>(x.size()));
                          else

@@ -1879,6 +1879,8 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                 ggImu ? "Lat G" : (cell.sources.size() < 2 ? "Y" : cellLabel(cell.sources[1]));
             ImPlot::SetupAxes(xName.c_str(), yName.c_str(), plotValueAxisFlags(autoY, false),
                               plotValueAxisFlags(autoY, false));
+            ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotValue);
+            ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
             const double span = ggViewSpan(windowPeaks);
             if (autoY) {
                 ImPlot::SetupAxesLimits(-span, span, -span, span, ImPlotCond_Always);
@@ -1962,6 +1964,8 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
         if (ImPlot::BeginPlot("##hist", ImGui::GetContentRegionAvail(),
                               ImPlotFlags_NoLegend | ImPlotFlags_NoMenus | ImPlotFlags_NoBoxSelect)) {
             ImPlot::SetupAxes("value", "count", plotValueAxisFlags(true, false), plotValueAxisFlags(true));
+            ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotValue);
+            ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
             if (!centers.empty()) {
                 ImPlot::PlotBars("count", centers.data(), counts.data(), static_cast<int>(centers.size()),
                                  (centers.size() > 1 ? (centers[1] - centers[0]) * 0.9 : 1.0));
@@ -2154,6 +2158,10 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                     plotValueAxisFlags(true, !label2) | ImPlotAxisFlags_AuxDefault);
             }
             ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotTime);
+            ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
+            if (dualY) {
+                ImPlot::SetupAxisFormat(ImAxis_Y2, formatPlotValue);
+            }
             auto setX = [](double a, double b) {
                 if (sanitizePlotWindow(a, b)) {
                     ImPlot::SetupAxisLimits(ImAxis_X1, a, b, ImPlotCond_Always);

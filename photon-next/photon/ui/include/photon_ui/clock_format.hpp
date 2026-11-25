@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <string>
 #include <string_view>
@@ -155,6 +156,52 @@ inline int formatLocalClock(std::uint64_t ms, char* buf, std::size_t n,
         return std::snprintf(buf, n, "%d:%02d:%02d.%03u %s", hour, tm.tm_min, tm.tm_sec, msec, ampm);
     }
     return std::snprintf(buf, n, "%d:%02d:%02d %s", hour, tm.tm_min, tm.tm_sec, ampm);
+}
+
+// ImPlot callback for value axes: plain numbers, never scientific notation. Large
+// values get thousands separators (2,500,000); smaller ones as many decimals as
+// their size needs, without trailing zeros (96.2, 0.125).
+inline int formatPlotValue(double v, char* buf, int size, void*) {
+    if (size <= 0) return 0;
+    if (!std::isfinite(v)) return std::snprintf(buf, size, "%s", "");
+    const double a = std::fabs(v);
+    if (a < 1e-12) return std::snprintf(buf, size, "0");
+    if (a >= 10000.0) {
+        // Whole number with thousands separators.
+        char digits[64];
+        const int n = std::snprintf(digits, sizeof(digits), "%.0f", a);
+        if (n <= 0 || n >= static_cast<int>(sizeof(digits))) return 0;
+        char out[96];
+        int o = 0;
+        if (v < 0.0) out[o++] = '-';
+        for (int i = 0; i < n; ++i) {
+            if (i > 0 && (n - i) % 3 == 0) out[o++] = ',';
+            out[o++] = digits[i];
+        }
+        out[o] = '\0';
+        return std::snprintf(buf, size, "%s", out);
+    }
+    int decimals = 0;
+    if (a < 0.001) {
+        decimals = 6;
+    } else if (a < 0.01) {
+        decimals = 5;
+    } else if (a < 1.0) {
+        decimals = 3;
+    } else if (a < 10.0) {
+        decimals = 2;
+    } else if (a < 100.0) {
+        decimals = 1;
+    }
+    char tmp[64];
+    int n = std::snprintf(tmp, sizeof(tmp), "%.*f", decimals, v);
+    if (n <= 0 || n >= static_cast<int>(sizeof(tmp))) return 0;
+    if (decimals > 0) {
+        while (n > 0 && tmp[n - 1] == '0') tmp[--n] = '\0';
+        if (n > 0 && tmp[n - 1] == '.') tmp[--n] = '\0';
+    }
+    if (std::strcmp(tmp, "-0") == 0) return std::snprintf(buf, size, "0");
+    return std::snprintf(buf, size, "%s", tmp);
 }
 
 // ImPlot callback: show meaningful clock ticks rather than rounded epoch values.

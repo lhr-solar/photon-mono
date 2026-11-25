@@ -231,6 +231,36 @@ void runPlotAxisTests() {
     }
 
     {
+        // Value axes: plain numbers, never scientific notation.
+        using photon::ui::formatPlotValue;
+        char buf[64]{};
+        const auto fmt = [&](double v) {
+            formatPlotValue(v, buf, static_cast<int>(sizeof(buf)), nullptr);
+            return std::string(buf);
+        };
+        CHECK(fmt(0.0) == "0");
+        CHECK(fmt(96.27) == "96.3");
+        CHECK(fmt(5.0) == "5");
+        CHECK(fmt(0.125) == "0.125");
+        CHECK(fmt(-20.0) == "-20");
+        CHECK(fmt(12345.0) == "12,345");
+        CHECK(fmt(-2500000.0) == "-2,500,000");
+        CHECK(fmt(2.5e12) == "2,500,000,000,000");
+        CHECK(fmt(0.0004) == "0.0004");
+        CHECK(fmt(1e7).find('e') == std::string::npos);
+    }
+
+    {
+        // Plot clock ticks: 12-hour with AM/PM for wall-clock times.
+        using photon::ui::formatPlotClock;
+        char buf[48]{};
+        formatPlotClock(1757088000000.0, buf, static_cast<int>(sizeof(buf)), nullptr);
+        CHECK(std::strstr(buf, " AM") != nullptr || std::strstr(buf, " PM") != nullptr);
+        formatPlotClock(3661000.0, buf, static_cast<int>(sizeof(buf)), nullptr);
+        CHECK(std::strcmp(buf, "01:01:01") == 0);  // elapsed time, not a wall clock
+    }
+
+    {
         using photon::ui::timelineHourRange;
         using photon::ui::timelineMinuteRange;
         using photon::ui::timelineSecondRange;

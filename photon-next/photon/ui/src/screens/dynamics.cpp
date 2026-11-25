@@ -469,6 +469,8 @@ void DynamicsScreen::draw(UiContext& ui) {
           [&](ImVec2 size) {
               if (ImPlot::BeginPlot("##gg", size, ImPlotFlags_Equal | ImPlotFlags_NoLegend)) {
                   ImPlot::SetupAxes("Long G", "Lat G");
+                  ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotValue);
+                  ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
                   const double span = ggViewSpan(windowPeaks);
                   ImPlot::SetupAxesLimits(-span, span, -span, span, ImPlotCond_Once);
                   plotCircle("0.5 g", 0.5, theme::withAlpha(theme::mutedFg(), 0.35f));
@@ -503,6 +505,7 @@ void DynamicsScreen::draw(UiContext& ui) {
           [&](ImVec2 size) {
               if (ImPlot::BeginPlot("##g-time", size)) {
                   ImPlot::SetupAxes("Time", "g");
+                  ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
                   ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotClock);
                   ImPlot::SetupAxisLimits(ImAxis_X1, t1 - kWinMs, t1, ImPlotCond_Always);
                   ImPlot::SetupAxisLimits(ImAxis_Y1, -2.0, 2.0, ImPlotCond_Once);
@@ -517,6 +520,7 @@ void DynamicsScreen::draw(UiContext& ui) {
          {"wheel", "Wheel speed", {12, 14, 12, 14}, [&](ImVec2 size) {
               if (ImPlot::BeginPlot("##wheel", size)) {
                   ImPlot::SetupAxes("Time", "mph");
+                  ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
                   ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotClock);
                   ImPlot::SetupAxisLimits(ImAxis_X1, t1 - kWinMs, t1, ImPlotCond_Always);
                   plotLine("FL", flT, flMph, 0);

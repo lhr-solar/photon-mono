@@ -1,3 +1,4 @@
+#include "photon_ui/clock_format.hpp"
 #include "photon_ui/chart_grid.hpp"
 #include "photon_ui/client.hpp"
 #include "photon_ui/mux.hpp"
@@ -190,6 +191,7 @@ void PduScreen::draw(UiContext& ui) {
         "pdu", {{"amps", "Channel current", {0, 0, 24, 16}, [&](ImVec2 size) {
                      if (ImPlot::BeginPlot("##pdu-amps", size, ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
                          ImPlot::SetupAxes("channel", "A");
+                         ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
                          ImPlot::SetupAxisLimits(ImAxis_X1, -0.5, kChannels - 0.5, ImPlotCond_Always);
                          ImPlot::PlotBars("A", xs.data(), ys.data(), kChannels, 0.7);
                          ImPlot::EndPlot();
