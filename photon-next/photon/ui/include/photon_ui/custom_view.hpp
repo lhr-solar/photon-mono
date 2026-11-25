@@ -67,6 +67,9 @@ private:
     int drawGen_ = 0;
     // Click sets the playhead. A drag slides the window without seeking.
     bool plotPan_ = false;
+    // Tick divisors of the plot being drawn (Y1, Y2): 1000 when an axis reads in
+    // km instead of m, and so on. ImPlot formats the ticks before EndPlot.
+    double axisDiv_[2] = {1.0, 1.0};
     int plotPanCell_ = -1;
     bool plotPanMoved_ = false;
     bool plotPanTimeMoved_ = false;

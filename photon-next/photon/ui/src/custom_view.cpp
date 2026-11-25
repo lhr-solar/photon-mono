@@ -2147,20 +2147,33 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             }
             const bool label1 = !mix1 && !axisUnit1.empty();
             const bool label2 = !mix2 && !axisUnit2.empty();
-            ImPlot::SetupAxes("t", label1 ? axisUnit1.c_str() : "", plotTimeAxisFlags(),
+            // Thousands of m read as km (and W as kW, ...): the scale follows the
+            // range the axis shows, the user's own when they set one.
+            const bool user1 = cell.yUser && cell.yUserHi > cell.yUserLo;
+            const bool user2 = dualY && cell.yUser && cell.yUserRightHi > cell.yUserRightLo;
+            const UnitScale scale1 = label1 ? chooseUnitScale(axisUnit1, user1 ? cell.yUserLo : ymin,
+                                                              user1 ? cell.yUserHi : ymax)
+                                            : UnitScale{1.0, axisUnit1};
+            const UnitScale scale2 = label2 ? chooseUnitScale(axisUnit2, user2 ? cell.yUserRightLo : ymin2,
+                                                              user2 ? cell.yUserRightHi : ymax2)
+                                            : UnitScale{1.0, axisUnit2};
+            ImPlot::SetupAxes("t", label1 ? scale1.unit.c_str() : "", plotTimeAxisFlags(),
                               plotValueAxisFlags(true, !label1));
             if (cell.legend) {
                 ImPlot::SetupLegend(ImPlotLocation_NorthWest, ImPlotLegendFlags_None);
             }
             if (dualY) {
                 ImPlot::SetupAxis(
-                    ImAxis_Y2, label2 ? axisUnit2.c_str() : "",
+                    ImAxis_Y2, label2 ? scale2.unit.c_str() : "",
                     plotValueAxisFlags(true, !label2) | ImPlotAxisFlags_AuxDefault);
             }
             ImPlot::SetupAxisFormat(ImAxis_X1, formatPlotTime);
-            ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
+            // The divisors must outlive EndPlot, which formats the ticks.
+            axisDiv_[0] = scale1.div;
+            axisDiv_[1] = scale2.div;
+            ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValueScaled, &axisDiv_[0]);
             if (dualY) {
-                ImPlot::SetupAxisFormat(ImAxis_Y2, formatPlotValue);
+                ImPlot::SetupAxisFormat(ImAxis_Y2, formatPlotValueScaled, &axisDiv_[1]);
             }
             auto setX = [](double a, double b) {
                 if (sanitizePlotWindow(a, b)) {

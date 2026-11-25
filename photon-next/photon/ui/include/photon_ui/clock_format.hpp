@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -202,6 +203,44 @@ inline int formatPlotValue(double v, char* buf, int size, void*) {
     }
     if (std::strcmp(tmp, "-0") == 0) return std::snprintf(buf, size, "0");
     return std::snprintf(buf, size, "%s", tmp);
+}
+
+// A value axis in a larger SI unit: an axis whose values reach the thousands in
+// m, W, V, ... shows km, kW, kV (then M, G) instead, its ticks divided by div.
+// Units that take no prefix here (rpm, mph, °C, %, g as in g-force) stay as they are.
+struct UnitScale {
+    double div = 1.0;
+    std::string unit;
+};
+
+inline UnitScale chooseUnitScale(const std::string& unit, double lo, double hi) {
+    static constexpr const char* kPrefixable[] = {"m", "W", "V", "A", "Wh", "Ah", "J", "Hz", "Pa", "N", "VA"};
+    UnitScale s{1.0, unit};
+    bool prefixable = false;
+    for (const char* u : kPrefixable) {
+        if (unit == u) {
+            prefixable = true;
+            break;
+        }
+    }
+    if (!prefixable || !std::isfinite(lo) || !std::isfinite(hi)) {
+        return s;
+    }
+    const double a = std::max(std::fabs(lo), std::fabs(hi));
+    if (a >= 1e9) {
+        s = {1e9, "G" + unit};
+    } else if (a >= 1e6) {
+        s = {1e6, "M" + unit};
+    } else if (a >= 1e3) {
+        s = {1e3, "k" + unit};
+    }
+    return s;
+}
+
+// formatPlotValue for an axis in a scaled unit: data points to the divisor.
+inline int formatPlotValueScaled(double v, char* buf, int size, void* data) {
+    const double div = data != nullptr ? *static_cast<const double*>(data) : 1.0;
+    return formatPlotValue(div != 0.0 ? v / div : v, buf, size, nullptr);
 }
 
 // ImPlot callback: show meaningful clock ticks rather than rounded epoch values.

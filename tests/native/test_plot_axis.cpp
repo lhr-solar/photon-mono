@@ -248,6 +248,20 @@ void runPlotAxisTests() {
         CHECK(fmt(2.5e12) == "2,500,000,000,000");
         CHECK(fmt(0.0004) == "0.0004");
         CHECK(fmt(1e7).find('e') == std::string::npos);
+
+        // Larger SI units once an axis reaches the thousands.
+        using photon::ui::chooseUnitScale;
+        using photon::ui::formatPlotValueScaled;
+        const auto km = chooseUnitScale("m", 0.0, 12000.0);
+        CHECK(km.unit == "km" && km.div == 1e3);
+        double div = km.div;
+        formatPlotValueScaled(12000.0, buf, static_cast<int>(sizeof(buf)), &div);
+        CHECK(std::string(buf) == "12");
+        CHECK(chooseUnitScale("W", -2500.0, 100.0).unit == "kW");
+        CHECK(chooseUnitScale("Wh", 0.0, 3.2e6).unit == "MWh");
+        CHECK(chooseUnitScale("V", 0.0, 140.0).unit == "V");      // below a thousand: unchanged
+        CHECK(chooseUnitScale("rpm", 0.0, 5000.0).unit == "rpm");  // takes no prefix
+        CHECK(chooseUnitScale("g", 0.0, 5000.0).unit == "g");      // g-force, not grams
     }
 
     {
