@@ -236,6 +236,7 @@ int runRefused(ClientArena& arena, Client& client, double seconds) {
 using photon::ui::Tile;
 using photon::ui::TileCache;
 using photon::ui::TileState;
+using photon::ui::PlotArrays;
 
 constexpr double kTileWaitMs = 20000.0;        // every requested tile answered within this
 constexpr double kMinFedSpanMs = 12000.0;      // live samples this wide give the fed interval (1000 px needs 10 s)
@@ -682,7 +683,107 @@ int runVideo(ClientArena& arena, Client& client, double liveSeconds, bool replay
     return pass ? 0 : 1;
 }
 
+// --plot <run id> <Message.Signal> <fromMs> <toMs>: open a run the way the LOGS
+// drawer does, ask the tiles a plot over the window would ask, and print what
+// gatherPlot hands the plot: how many points, line breaks, and their spacing.
+int runPlot(ClientArena& arena, Client& client, double seconds, const std::string& runId, const std::string& name,
+            std::uint64_t from, std::uint64_t to) {
+    const double deadline = photon::ui::nowMs() + seconds * 1000.0;
+    bool runsRequested = false;
+    const photon::ctrl2::Run* run = nullptr;
+    while (photon::ui::nowMs() < deadline && !client.loginRefused() && run == nullptr) {
+        client.tick(photon::ui::nowMs());
+        if (arena.server.helloOk && !runsRequested) {
+            client.requestRuns();
+            runsRequested = true;
+        }
+        if (arena.haveSignalCatalog) {
+            for (const auto& r : arena.runs) {
+                if (r.id == runId) {
+                    run = &r;
+                }
+            }
+        }
+        sleepMs(1);
+    }
+    if (run == nullptr) {
+        std::printf("plot: run %s not listed (catalog=%d, runs=%zu)\n", runId.c_str(), arena.haveSignalCatalog ? 1 : 0,
+                    arena.runs.size());
+        return 1;
+    }
+    std::uint32_t id = 0;
+    for (const auto& sig : arena.signalCatalog) {
+        if (sig.message + "." + sig.name == name) {
+            id = sig.id;
+        }
+    }
+    if (id == 0) {
+        std::printf("plot: %s is not in the catalog\n", name.c_str());
+        return 1;
+    }
+    const photon::ctrl2::Run pinned = *run;
+    arena.pinRun(pinned);
+    std::printf("plot: run=%s rev=%lld start_ms=%lld end_ms=%lld signal=%s id=%u window=%llu..%llu\n",
+                pinned.id.c_str(), static_cast<long long>(pinned.rev), static_cast<long long>(pinned.startMs),
+                static_cast<long long>(pinned.endMs), name.c_str(), id, static_cast<unsigned long long>(from),
+                static_cast<unsigned long long>(to));
+    TileCache& cache = arena.tiles();
+    const std::uint32_t ids[1] = {id};
+    const std::span<const std::uint32_t> signals(ids, 1);
+    PlotArrays plot;
+    const double pumpStart = photon::ui::nowMs();
+    while (photon::ui::nowMs() - pumpStart < kTileWaitMs) {
+        client.tick(photon::ui::nowMs());
+        arena.syncRun(&client);
+        cache.requestWindow(client, signals, from, to, 1000, false);
+        cache.pump();
+        plot = cache.gatherPlot(id, from, to, 1000);
+        if (!plot.incomplete && !plot.t.empty()) {
+            break;
+        }
+        sleepMs(5);
+    }
+    std::size_t nans = 0;
+    std::size_t finite = 0;
+    for (const double v : plot.y) {
+        if (std::isnan(v)) {
+            ++nans;
+        } else {
+            ++finite;
+        }
+    }
+    std::vector<double> steps;
+    for (std::size_t i = 1; i < plot.t.size(); ++i) {
+        if (std::isfinite(plot.y[i]) && std::isfinite(plot.y[i - 1])) {
+            steps.push_back(plot.t[i] - plot.t[i - 1]);
+        }
+    }
+    std::sort(steps.begin(), steps.end());
+    std::printf("plot: points=%zu finite=%zu breaks(NaN)=%zu envelope=%d incomplete=%d gaps=%zu after %.0f ms\n",
+                plot.t.size(), finite, nans, plot.envelope ? 1 : 0, plot.incomplete ? 1 : 0, plot.gaps.size(),
+                photon::ui::nowMs() - pumpStart);
+    if (!steps.empty()) {
+        std::printf("plot: step ms min=%.6f median=%.3f max=%.1f\n", steps.front(), steps[steps.size() / 2],
+                    steps.back());
+    }
+    for (std::size_t i = 0; i < plot.t.size() && i < 12; ++i) {
+        std::printf("  t=%.3f y=%.6g\n", plot.t[i], plot.y[i]);
+    }
+    return plot.t.empty() ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc >= 8 && std::strcmp(argv[3], "--plot") == 0) {
+        photon::net::Guard sockets;
+        ClientArena arena;
+        Client client(arena);
+        client.setToken(argv[1]);
+        client.setUrl("ws://127.0.0.1:6900/v2");
+        const int rc = runPlot(arena, client, std::atof(argv[2]), argv[4], argv[5],
+                               std::strtoull(argv[6], nullptr, 10), std::strtoull(argv[7], nullptr, 10));
+        std::fflush(stdout);
+        return rc;
+    }
     if (argc < 3) {
         std::fprintf(stderr, "usage: photon-v2-probe <token> <seconds> [--expect-refused | --tiles [--window <fromMs> <toMs>]]\n");
         return 2;

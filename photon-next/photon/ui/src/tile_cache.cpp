@@ -47,6 +47,10 @@ struct GapState {
     int level = -1;
 };
 
+// The median step between samples, ignoring steps under a millisecond: CANP v3
+// stamps a batch's frames with its millisecond (the server sets them 1 ns apart),
+// so a signal sent several times per batch has most of its steps near zero. Their
+// median would make every pause between batches a gap and leave no line at all.
 double medianSpacing(const std::vector<double>& t) {
     if (t.size() < 3) {
         return 0.0;
@@ -54,11 +58,37 @@ double medianSpacing(const std::vector<double>& t) {
     std::vector<double> d;
     d.reserve(t.size() - 1);
     for (std::size_t i = 1; i < t.size(); ++i) {
-        d.push_back(t[i] - t[i - 1]);
+        const double step = t[i] - t[i - 1];
+        if (step >= 1.0) {
+            d.push_back(step);
+        }
+    }
+    if (d.size() < 2) {
+        return 0.0;
     }
     const auto mid = d.begin() + static_cast<std::ptrdiff_t>(d.size() / 2);
     std::nth_element(d.begin(), mid, d.end());
     return *mid;
+}
+
+// A short step that is still typical of the samples: the 10th percentile of the
+// steps of a millisecond or more. It sets how far apart a bucketed signal's
+// neighbours may be when its samples come further apart than one bucket.
+double lowSpacing(const std::vector<double>& t) {
+    std::vector<double> d;
+    d.reserve(t.size());
+    for (std::size_t i = 1; i < t.size(); ++i) {
+        const double step = t[i] - t[i - 1];
+        if (step >= 1.0) {
+            d.push_back(step);
+        }
+    }
+    if (d.empty()) {
+        return 0.0;
+    }
+    const auto at = d.begin() + static_cast<std::ptrdiff_t>(d.size() / 10);
+    std::nth_element(d.begin(), at, d.end());
+    return *at;
 }
 
 // Appends one tile's samples within [lo, hi]. periodMs is the signal's period
@@ -68,8 +98,15 @@ void appendTile(PlotArrays& out, const Tile& tile, int level, double lo, double 
     const bool env = level > 0;
     // The period rule is for raw samples only: a bucket's neighbours are a bucket apart, not a period.
     double limit = 0.0;
+    double bucketLimit = 0.0;
     if (!env) {
         limit = periodMs > 0.0 ? 3.0 * periodMs : 3.0 * medianSpacing(tile.t);
+    } else {
+        // Neighbouring buckets more than two bucket widths apart break the line,
+        // unless the signal itself comes further apart than that: a 40 ms signal
+        // in 10 ms buckets would otherwise break between every pair of points.
+        const double spacing = periodMs > 0.0 ? periodMs : lowSpacing(tile.t);
+        bucketLimit = std::max(2.0 * bucketMs, 2.5 * spacing);
     }
     for (std::size_t k = 0; k < tile.t.size(); ++k) {
         const double t = tile.t[k];
@@ -78,7 +115,7 @@ void appendTile(PlotArrays& out, const Tile& tile, int level, double lo, double 
         }
         if (gs.have && gs.level == level) {
             const double dt = t - gs.t;
-            const bool gap = (limit > 0.0 && dt > limit) || (env && dt > 2.0 * bucketMs);
+            const bool gap = (limit > 0.0 && dt > limit) || (env && dt > bucketLimit);
             if (gap) {
                 const double nan = std::numeric_limits<double>::quiet_NaN();
                 pushPoint(out, gs.t + dt * 0.5, nan, nan, nan, env || out.envelope);

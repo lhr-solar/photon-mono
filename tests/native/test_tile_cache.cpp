@@ -514,6 +514,19 @@ void testRawGapsBreakLines() {
     const auto medianEven = gatherRawTile({1000.0, 1100.0, 1200.0, 1300.0, 1400.0, 1500.0, 1600.0, 1700.0, 1800.0}, 0.0);
     CHECK(medianEven.t.size() == 9);
     CHECK(nanCount(medianEven.y) == 0);
+
+    // Several frames per batch share a millisecond (1 ns apart): those steps are not
+    // the signal's spacing. Batches 100 ms apart with three frames each draw one line;
+    // before, the near-zero median made every batch boundary a break.
+    std::vector<double> batched;
+    for (int b = 0; b < 6; ++b) {
+        for (int f = 0; f < 3; ++f) {
+            batched.push_back(1000.0 + 100.0 * b + 1e-6 * f);
+        }
+    }
+    const auto bursts = gatherRawTile(batched, 0.0);
+    CHECK(bursts.t.size() == batched.size());
+    CHECK(nanCount(bursts.y) == 0);
 }
 
 // Bucketed levels: a line breaks where neighbours are more than two bucket widths apart.
@@ -552,6 +565,28 @@ void testBucketLevelBreaksAfterTwoBuckets() {
     const auto evenPlot = even.gatherPlot(kId, 0, 10000, 1000);
     CHECK(evenPlot.t.size() == 4);
     CHECK(nanCount(evenPlot.y) == 0);
+
+    // A signal sent every 40 ms in 10 ms buckets: neighbours are 40 ms apart, more
+    // than two buckets, but that is the signal's own spacing, so the line holds.
+    // A real hole (500 ms) still breaks it.
+    TileCache sparse;
+    configure(sparse);
+    RecordingIO sparseIo;
+    CHECK(askWindow(sparse, sparseIo, 0, 10000, 1000) == 1);
+    std::vector<double> t;
+    std::vector<double> v;
+    for (double ms = 0.0; ms <= 400.0; ms += 40.0) {
+        t.push_back(ms);
+        v.push_back(ms);
+    }
+    t.push_back(900.0);
+    v.push_back(900.0);
+    t.push_back(940.0);
+    v.push_back(940.0);
+    CHECK(sparse.ingestPiece(bucketPiece(sparseIo.lastQid(), 1, 0, 0, kSealedLast, t, v, v, v)));
+    const auto sparsePlot = sparse.gatherPlot(kId, 0, 10000, 1000);
+    CHECK(sparsePlot.t.size() == t.size() + 1);
+    CHECK(nanCount(sparsePlot.y) == 1);
 }
 
 // A span whose tile is not here is incomplete and draws no samples. A coarser cached tile fills it.
