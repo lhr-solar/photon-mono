@@ -79,10 +79,11 @@ type dbWriter struct {
 	sending chan *rowBuf // holds at most the one buffer being sent
 	done    chan struct{}
 
-	written  atomic.Int64 // rows InfluxDB accepted
-	dropped  atomic.Int64 // rows given up on (buffer full, retries spent, rejected, or after Close)
-	failing  atomic.Bool
-	dropping atomic.Bool // logged that rows are being dropped for lack of room
+	written   atomic.Int64 // rows InfluxDB accepted
+	dropped   atomic.Int64 // rows given up on (buffer full, retries spent, rejected, or after Close)
+	failing   atomic.Bool
+	dropping  atomic.Bool // logged that rows are being dropped for lack of room
+	abandoned atomic.Bool // Close stopped waiting: the sender drops instead of retrying
 }
 
 func newDBWriter(baseURL, db, token string, opts dbWriterOptions) (*dbWriter, error) {
@@ -100,7 +101,7 @@ func newDBWriter(baseURL, db, token string, opts dbWriterOptions) (*dbWriter, er
 	w := &dbWriter{
 		writeURL:   u.String(),
 		token:      token,
-		client:     &http.Client{Timeout: influxTimeout},
+		client:     &http.Client{Timeout: writeTimeout(opts.Block)},
 		flushRows:  dbFlushRows,
 		flushAfter: opts.Flush,
 		maxBytes:   dbMaxBatchBytes,
@@ -222,6 +223,13 @@ func (w *dbWriter) Close(wait time.Duration) {
 	case <-w.done:
 	case <-time.After(wait):
 		log.Printf("[photon-server] InfluxDB: shutdown before buffers drained")
+		// Stop retrying, so what was left is counted as dropped, not lost
+		// without a word; the sender checks before each attempt.
+		w.abandoned.Store(true)
+		select {
+		case <-w.done:
+		case <-time.After(influxMaxBackoff + influxTimeout):
+		}
 	}
 	if n := w.dropped.Load(); n > 0 {
 		log.Printf("[photon-server] InfluxDB: %d rows dropped this run", n)
@@ -245,10 +253,33 @@ func (w *dbWriter) run() {
 	}
 }
 
+// influxBulkTimeout is how long a block writer waits for one write. A loaded
+// InfluxDB can take longer than influxTimeout over a batch; giving up and
+// resending made it do the same work twice.
+const influxBulkTimeout = 2 * time.Minute
+
+func writeTimeout(block bool) time.Duration {
+	if block {
+		return influxBulkTimeout
+	}
+	return influxTimeout
+}
+
+// influxMaxBackoff caps the wait between retries of a block writer, which
+// retries temporary failures until InfluxDB takes the rows.
+const influxMaxBackoff = 30 * time.Second
+
 // deliver posts one buffer, retrying temporary failures. Retries hold B, so
-// A fills meanwhile; after influxMaxAttempts the rows are dropped.
+// A fills meanwhile. A live writer drops the rows after influxMaxAttempts (the
+// raw segments keep them, and live data must not fall behind); a block writer
+// (backfill, import) retries until they are taken, as dropping them left runs
+// with gaps, and only gives up once Close has stopped waiting.
 func (w *dbWriter) deliver(b *rowBuf) {
 	for attempt := 1; ; attempt++ {
+		if w.abandoned.Load() {
+			w.dropped.Add(int64(b.rows))
+			return
+		}
 		retry, err := w.post(b.body)
 		if err == nil {
 			w.written.Add(int64(b.rows))
@@ -260,11 +291,11 @@ func (w *dbWriter) deliver(b *rowBuf) {
 		if !w.failing.Swap(true) {
 			log.Printf("[photon-server] InfluxDB: write failed: %v", err)
 		}
-		if !retry || attempt >= influxMaxAttempts {
+		if !retry || (!w.block && attempt >= influxMaxAttempts) {
 			w.dropped.Add(int64(b.rows))
 			return
 		}
-		time.Sleep(w.backoff(attempt))
+		time.Sleep(min(w.backoff(attempt), influxMaxBackoff))
 	}
 }
 

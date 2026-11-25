@@ -248,6 +248,49 @@ func TestDBWriterGivesUpAfterMaxAttempts(t *testing.T) {
 	}
 }
 
+// A block writer (backfill, import) keeps retrying temporary failures past
+// influxMaxAttempts until InfluxDB takes the rows: dropping them left runs with
+// gaps. A rejection (4xx) is still not retried.
+func TestDBWriterBlockRetriesUntilTaken(t *testing.T) {
+	f := &fakeInflux{status: []int{500, 503, 500, 500, 503, 500, 500, 500}}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	w, err := newDBWriter(srv.URL+"/", "photon_dev", "", dbWriterOptions{Flush: DefaultInfluxFlush, Block: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.backoff = func(int) time.Duration { return time.Millisecond }
+	send(w, "a v=1i 1", "b v=2i 2")
+	w.Close(5 * time.Second)
+
+	if f.count() != 9 || w.written.Load() != 2 || w.dropped.Load() != 0 {
+		t.Fatalf("requests=%d written=%d dropped=%d, want 9, 2 and 0", f.count(), w.written.Load(), w.dropped.Load())
+	}
+}
+
+// When Close stops waiting, a block writer still retrying gives up and counts
+// the rows as dropped, so an import reports them.
+func TestDBWriterBlockCountsRowsLeftAtClose(t *testing.T) {
+	status := make([]int, 10000)
+	for i := range status {
+		status[i] = 503
+	}
+	f := &fakeInflux{status: status}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	w, err := newDBWriter(srv.URL+"/", "photon_dev", "", dbWriterOptions{Flush: DefaultInfluxFlush, Block: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.backoff = func(int) time.Duration { return 5 * time.Millisecond }
+	send(w, "a v=1i 1")
+	w.Close(50 * time.Millisecond)
+
+	if w.dropped.Load() != 1 || w.written.Load() != 0 {
+		t.Fatalf("written=%d dropped=%d, want 0 and 1", w.written.Load(), w.dropped.Load())
+	}
+}
+
 func TestDBWriterRejectsBadURL(t *testing.T) {
 	if _, err := newDBWriter("127.0.0.1:8181", "db", "", dbWriterOptions{}); err == nil {
 		t.Fatal("URL without scheme accepted")
