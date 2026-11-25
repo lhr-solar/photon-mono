@@ -88,6 +88,23 @@ static const char *NTP_SERVERS[] =
 
 #define GPS_PORT 17335
 
+/*
+ * Static address on IFACE, set at build time (e.g.
+ * -DCAR_STATIC_IP='"192.168.1.50/24"' -DCAR_STATIC_GW='"192.168.1.1"').
+ * Empty keeps DHCP. With a static address the link comes up without waiting
+ * for the modem's DHCP server, and the car is always at the same address on
+ * its network. Reserve the address on the modem so DHCP never hands it out.
+ */
+#ifndef CAR_STATIC_IP
+#define CAR_STATIC_IP ""
+#endif
+#ifndef CAR_STATIC_GW
+#define CAR_STATIC_GW ""
+#endif
+#ifndef CAR_STATIC_DNS
+#define CAR_STATIC_DNS "1.1.1.1"
+#endif
+
 #define FIFO_SIZE 16384
 
 #define MAX_BATCH_FRAMES CANP_MAX_BATCH
@@ -592,8 +609,56 @@ static int default_route_exists(void)
     return 0;
 }
 
+/*
+ * apply_static_network sets CAR_STATIC_IP, the default route via
+ * CAR_STATIC_GW and the resolver on IFACE, once it has carrier. It returns 0
+ * when the address and route are in place.
+ */
+static int apply_static_network(void)
+{
+    printf("[NET] Static %s via %s\n", CAR_STATIC_IP, CAR_STATIC_GW);
+
+    system("ip link set " IFACE " up");
+
+    while (!interface_has_carrier())
+    {
+        printf("[NET] Waiting for Ethernet carrier...\n");
+        sleep(1);
+    }
+
+    system("ip route flush default");
+    system("ip addr flush dev " IFACE);
+    system("ip addr add " CAR_STATIC_IP " dev " IFACE);
+    system("ip route replace default via " CAR_STATIC_GW " dev " IFACE);
+
+    FILE *fp = fopen("/etc/resolv.conf", "w");
+    if (fp)
+    {
+        fprintf(fp, "nameserver %s\nnameserver 8.8.8.8\n", CAR_STATIC_DNS);
+        fclose(fp);
+    }
+
+    if (interface_has_ipv4() && default_route_exists())
+    {
+        printf("[NET] Static address up\n");
+        return 0;
+    }
+
+    printf("[NET] Static address did not come up\n");
+    return -1;
+}
+
 static void renew_dhcp(void)
 {
+    if (CAR_STATIC_IP[0] != '\0')
+    {
+        /* A static car keeps its address; if it will not apply (a typo in
+         * the build), fall back to DHCP rather than stay off the network. */
+        if (apply_static_network() == 0)
+            return;
+        printf("[NET] Falling back to DHCP\n");
+    }
+
     printf("[NET] Renewing DHCP...\n");
 
     system("ip route flush default");
