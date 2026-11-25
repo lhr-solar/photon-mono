@@ -1999,7 +1999,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                     hi = xmax;
                     lo = xmax - static_cast<double>(cell.timeWindowSec) * 1000.0;
                 }
-                const double factor = ImGui::GetIO().MouseWheel > 0.0f ? 0.5 : 2.0;
+                const double factor = plotWheelZoomFactor(ImGui::GetIO().MouseWheel);
                 const double anchor = clampToPlotAxis(plotTimeAtMouse(lo, hi), lo, hi);
                 scaleSharedWindow(active(), anchor, lo, hi, factor, true);
                 touchDirty();
@@ -2440,7 +2440,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                         hi = xmax;
                         lo = xmin;
                     }
-                    const double factor = ImGui::GetIO().MouseWheel > 0.0f ? 0.5 : 2.0;
+                    const double factor = plotWheelZoomFactor(ImGui::GetIO().MouseWheel);
                     const double anchor = clampToPlotAxis(mouseT, lo, hi);
                     scaleSharedWindow(active(), anchor, lo, hi, factor, true);
                     touchDirty();

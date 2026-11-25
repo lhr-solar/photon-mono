@@ -292,6 +292,17 @@ void runPlotAxisTests() {
     }
 
     {
+        // Ctrl+wheel zoom step: a mouse notch halves or doubles the window; a
+        // trackpad's small step zooms a little; nothing runs away.
+        using photon::ui::plotWheelZoomFactor;
+        CHECK(std::fabs(plotWheelZoomFactor(1.0f) - 0.5) < 1e-9);
+        CHECK(std::fabs(plotWheelZoomFactor(-1.0f) - 2.0) < 1e-9);
+        CHECK(plotWheelZoomFactor(0.1f) > 0.9 && plotWheelZoomFactor(0.1f) < 1.0);
+        CHECK(plotWheelZoomFactor(10.0f) == 0.25);
+        CHECK(plotWheelZoomFactor(-10.0f) == 4.0);
+    }
+
+    {
         // Value zoom: out as far as the line from zero, never into negative volts.
         using photon::ui::limitValueZoom;
         double lo = -5000.0;

@@ -357,6 +357,13 @@ inline bool limitValueZoom(double fitLo, double fitHi, double& lo, double& hi) {
     return hi > lo;
 }
 
+// How much one wheel event zooms: a mouse notch (1.0) halves or doubles the span;
+// a trackpad's small steps zoom by as little as they scroll.
+inline double plotWheelZoomFactor(float wheel) {
+    const double f = std::exp2(-static_cast<double>(wheel));
+    return std::clamp(f, 0.25, 4.0);
+}
+
 inline constexpr float kPlotWindowMinSec = 2.0f;
 inline constexpr float kPlotWindowMaxSec = 86400.0f;
 inline constexpr double kPlotWindowMinMs = 2000.0;
