@@ -335,6 +335,14 @@ void runPlotAxisTests() {
         hi = 10.0;  // current near zero, both signs: twenty times its range
         CHECK(limitValueZoom(-0.06, 0.04, lo, hi));
         CHECK(hi - lo <= 0.1 * 20.0 + 1e-9);
+        lo = 200.0;
+        hi = 201.0;  // dragged off the data, zoomed out: back over all of it
+        CHECK(limitValueZoom(118.128, 118.134, lo, hi));
+        CHECK(lo <= 118.128 && hi >= 118.134 && std::fabs((hi - lo) - 1.0) < 1e-9);
+        lo = 118.140;
+        hi = 118.142;  // zoomed in past the data's top: slid back onto it
+        CHECK(limitValueZoom(118.128, 118.134, lo, hi));
+        CHECK(std::fabs(hi - 118.134) < 1e-9 && std::fabs(lo - 118.132) < 1e-9);
         lo = -3.0e7;
         hi = 3.0e7;
         CHECK(!limitValueZoom(0.0, 0.0, lo, hi));  // nothing fitted: drop the zoom
