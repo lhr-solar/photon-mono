@@ -2158,7 +2158,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
         }
         const bool autoY = !cell.yLocked && !cell.yUser;
         const ImPlotFlags plotFlags = (cell.legend ? ImPlotFlags_None : ImPlotFlags_NoLegend) |
-                                      ImPlotFlags_NoBoxSelect | ImPlotFlags_NoMenus;
+                                      ImPlotFlags_NoBoxSelect | ImPlotFlags_NoMenus | ImPlotFlags_NoMouseText;
         std::vector<HeaderStat> headerStats;
         theme::pushPlotFont();
         ImVec2 plotSize = ImGui::GetContentRegionAvail();
@@ -2360,6 +2360,32 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
 
             const bool hovered = ImPlot::IsPlotHovered();
             const bool xAxisHovered = ImPlot::IsAxisHovered(ImAxis_X1);
+            if (hovered) {
+                // The pointer's time and value, in the plot's bottom right corner:
+                // the whole clock (ms and AM/PM) and the value in the axis's unit.
+                const ImPlotPoint mouse = ImPlot::GetPlotMousePos(ImAxis_X1, ImAxis_Y1);
+                char when[48];
+                char value[48];
+                char text[112];
+                if (formatReadoutClock(mouse.x, when, sizeof(when)) > 0) {
+                    const int decimals = axisFmt_[0].decimals < 0 ? -1 : axisFmt_[0].decimals + 1;
+                    formatPlotNumber(scale1.div != 0.0 ? mouse.y / scale1.div : mouse.y, decimals, value,
+                                     sizeof(value));
+                    if (label1) {
+                        std::snprintf(text, sizeof(text), "%s   %s %s", when, value, scale1.unit.c_str());
+                    } else {
+                        std::snprintf(text, sizeof(text), "%s   %s", when, value);
+                    }
+                    const ImVec2 ts = ImGui::CalcTextSize(text);
+                    const ImVec2 pp = ImPlot::GetPlotPos();
+                    const ImVec2 ps = ImPlot::GetPlotSize();
+                    const ImVec2 b(pp.x + ps.x - 6.0f, pp.y + ps.y - 6.0f);
+                    const ImVec2 a(b.x - ts.x - 14.0f, b.y - ts.y - 8.0f);
+                    ImDrawList* dl = ImPlot::GetPlotDrawList();
+                    dl->AddRectFilled(a, b, theme::u32(theme::withAlpha(theme::background(), 0.88f)), 5.0f);
+                    dl->AddText(ImVec2(a.x + 7.0f, a.y + 4.0f), theme::u32(theme::mutedFg()), text);
+                }
+            }
             const bool canScrub =
                 (hovered || xAxisHovered) && !cell.rangeDragging && !legendHot && !grid().editing();
             auto scrubTo = [&](double t) {

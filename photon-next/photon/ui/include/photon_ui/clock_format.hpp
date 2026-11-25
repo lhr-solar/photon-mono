@@ -287,6 +287,24 @@ inline int formatPlotClock(double ms, char* buf, int size, void*) {
     return std::snprintf(buf, size, "%02u:%02u:%02u", hour, minute, second);
 }
 
+// The pointer readout's time: the whole clock with milliseconds, and AM/PM on a
+// wall clock ("2:42:34.789 PM").
+inline int formatReadoutClock(double ms, char* buf, int size) {
+    if (size <= 0 || !std::isfinite(ms) || ms < 0.0) return 0;
+    const auto stamp = static_cast<std::uint64_t>(std::llround(ms));
+    const unsigned fraction = static_cast<unsigned>(stamp % 1000);
+    if (unixMsLooksLikeWall(stamp)) {
+        std::tm tm{};
+        if (!localTmFromUnixMs(stamp, tm)) return 0;
+        const int h12 = tm.tm_hour % 12 == 0 ? 12 : tm.tm_hour % 12;
+        return std::snprintf(buf, size, "%d:%02d:%02d.%03u %s", h12, tm.tm_min, tm.tm_sec, fraction,
+                             tm.tm_hour < 12 ? "AM" : "PM");
+    }
+    return std::snprintf(buf, size, "%02u:%02u:%02u.%03u", static_cast<unsigned>(stamp / 3600000),
+                         static_cast<unsigned>((stamp / 60000) % 60), static_cast<unsigned>((stamp / 1000) % 60),
+                         fraction);
+}
+
 struct TimelinePartRange {
     int lo = 0;
     int hi = 0;

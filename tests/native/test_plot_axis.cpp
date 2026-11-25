@@ -292,6 +292,17 @@ void runPlotAxisTests() {
     }
 
     {
+        // The pointer readout: whole clock with milliseconds and AM/PM.
+        using photon::ui::formatReadoutClock;
+        char buf[48]{};
+        formatReadoutClock(1757088000789.0, buf, static_cast<int>(sizeof(buf)));
+        CHECK(std::strstr(buf, ".789 ") != nullptr);
+        CHECK(std::strstr(buf, " AM") != nullptr || std::strstr(buf, " PM") != nullptr);
+        formatReadoutClock(3661005.0, buf, static_cast<int>(sizeof(buf)));
+        CHECK(std::strcmp(buf, "01:01:01.005") == 0);
+    }
+
+    {
         using photon::ui::timelineHourRange;
         using photon::ui::timelineMinuteRange;
         using photon::ui::timelineSecondRange;
