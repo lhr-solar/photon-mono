@@ -121,6 +121,8 @@ func TestCanpReaderSubmitsWhenFull(t *testing.T) {
 	pool := newBatchPool(4, 4*len(batch))
 	cli := runReader(t, pool, time.Hour)
 	for i := 0; i < 4; i++ {
+		// Distinct batches: one a car sends again (same seq and time) is dropped.
+		batch := testBatch(1, 1_700_000_000_000+uint64(i))
 		if _, err := cli.Write(batch); err != nil {
 			t.Fatal(err)
 		}

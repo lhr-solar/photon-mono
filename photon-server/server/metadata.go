@@ -21,8 +21,9 @@ var ingressStats struct {
 	lastReceiveMS  atomic.Int64
 	readFailures   atomic.Uint64
 	acceptFailures atomic.Uint64
-	skippedBytes   atomic.Uint64 
+	skippedBytes   atomic.Uint64
 	cutBatches     atomic.Uint64 // batches cut short by a new header or a disconnect; their whole frames are kept
+	dupBatches     atomic.Uint64 // whole batches the car sent again after a reconnect, already received; dropped
 }
 
 var metadataNowMS atomic.Int64
@@ -108,7 +109,7 @@ type ClientsMetadata struct {
 
 	TilesServed           uint64 `json:"tiles_served"`             // tile requests answered
 	TileStalls            uint64 `json:"tile_stalls"`              // streaming tiles stopped because the client read nothing
-	TileCacheHits        uint64 `json:"tile_cache_hits"`          // tile requests answered from the live run's cache
+	TileCacheHits         uint64 `json:"tile_cache_hits"`          // tile requests answered from the live run's cache
 	TileCacheBytes        int64  `json:"tile_cache_bytes"`         // bytes of tiles in the cache
 	InfluxQueriesInFlight int    `json:"influx_queries_in_flight"` // history queries running now
 	InfluxQueryErrors     uint64 `json:"influx_query_errors"`      // history queries that failed

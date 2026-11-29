@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"fmt"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -40,7 +41,8 @@ func batchLength(hdr []byte) (int, error) {
 	return canpHeaderSize + canpFrameSize*int(count), nil
 }
 
-/*canpReader reads an ingress connection straight into pool buffers and submits
+/*
+canpReader reads an ingress connection straight into pool buffers and submits
 each buffer's whole batches to the parser, so every byte is copied once.
 
 	cur: [ whole batches | read, not checked yet | free         ]
@@ -49,16 +51,22 @@ each buffer's whole batches to the parser, so every byte is copied once.
 Bytes between keep and scan were skipped. cur[:keep] is submitted when the
 buffer is full or latency after its first whole batch, whichever comes first;
 the batch still arriving at cur[scan:fill] moves to the front of a fresh
-buffer.*/
+buffer.
+*/
 type canpReader struct {
-	r       io.Reader
-	pool    *batchPool
-	latency time.Duration // longest a whole batch waits in cur before it is submitted
-	cur     []byte
-	keep    int
-	scan    int
-	fill    int
-	due     time.Time // when cur must be submitted; zero while it holds no whole batch
+	r        io.Reader
+	w        io.Writer // the connection, for acks; nil once an ack could not be written
+	lastSeq  uint32    // seq of the newest whole batch received (or dropped as a repeat)
+	haveSeq  bool
+	ackedSeq uint32
+	ackedAt  time.Time
+	pool     *batchPool
+	latency  time.Duration // longest a whole batch waits in cur before it is submitted
+	cur      []byte
+	keep     int
+	scan     int
+	fill     int
+	due      time.Time // when cur must be submitted; zero while it holds no whole batch
 }
 
 // readDeadliner is a connection the reader can wake from when latency is up
@@ -68,7 +76,87 @@ type readDeadliner interface {
 }
 
 func newCanpReader(r io.Reader, pool *batchPool, latency time.Duration) *canpReader {
-	return &canpReader{r: r, pool: pool, latency: latency}
+	c := &canpReader{r: r, pool: pool, latency: latency}
+	if w, ok := r.(io.Writer); ok {
+		c.w = w
+	}
+	return c
+}
+
+// A car sender keeps every batch until the server acknowledges it, and sends
+// again what was not acknowledged after a reconnect. The ack is "ACK1" and the
+// big-endian seq of the newest whole batch received, written back on the same
+// connection about every canpAckEvery. A sender that does not read acks (older
+// builds) lets them pile up in its socket; the write then misses its short
+// deadline, and acks stop for that connection.
+const (
+	canpAckEvery    = 200 * time.Millisecond
+	canpAckDeadline = 50 * time.Millisecond
+)
+
+var canpAckMagic = []byte("ACK1")
+
+// batchSeen remembers the newest whole batches by seq and send time (the
+// header's bytes 8-20), across the connections of one server (it lives in the
+// batch pool): a batch sent again after a reconnect has the same bytes and is
+// dropped, while a restarted sender, whose seq starts over, has new times. It
+// holds batchSeenMax, about an hour of batches at the car's rate, more than the
+// car keeps to send again.
+const batchSeenMax = 1 << 17
+
+type batchSeen struct {
+	mu   sync.Mutex
+	set  map[[12]byte]struct{}
+	ring [][12]byte
+	next int
+}
+
+// add records key and reports whether it is new.
+func (b *batchSeen) add(key [12]byte) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.set == nil {
+		b.set = make(map[[12]byte]struct{})
+		b.ring = make([][12]byte, batchSeenMax)
+	}
+	if _, ok := b.set[key]; ok {
+		return false
+	}
+	old := b.ring[b.next]
+	if old != ([12]byte{}) {
+		delete(b.set, old)
+	}
+	b.ring[b.next] = key
+	b.next = (b.next + 1) % len(b.ring)
+	b.set[key] = struct{}{}
+	return true
+}
+
+// maybeAck writes an ack when a new batch has come since the last one and
+// canpAckEvery has passed.
+func (c *canpReader) maybeAck() {
+	if c.w == nil || !c.haveSeq || (c.lastSeq == c.ackedSeq && !c.ackedAt.IsZero()) {
+		return
+	}
+	now := time.Now()
+	if now.Sub(c.ackedAt) < canpAckEvery {
+		return
+	}
+	var msg [8]byte
+	copy(msg[:4], canpAckMagic)
+	binary.BigEndian.PutUint32(msg[4:], c.lastSeq)
+	wd, hasDeadline := c.w.(interface{ SetWriteDeadline(time.Time) error })
+	if hasDeadline {
+		_ = wd.SetWriteDeadline(now.Add(canpAckDeadline))
+	}
+	if _, err := c.w.Write(msg[:]); err != nil {
+		c.w = nil // the sender does not read acks
+		return
+	}
+	if hasDeadline {
+		_ = wd.SetWriteDeadline(time.Time{})
+	}
+	c.ackedSeq, c.ackedAt = c.lastSeq, now
 }
 
 // run reads until the connection ends or ctx is done, and returns why.
@@ -86,6 +174,7 @@ func (c *canpReader) run(ctx context.Context) error {
 			ingressStats.reads.Add(1)
 			ingressStats.lastReceiveMS.Store(time.Now().UnixMilli())
 			c.check()
+			c.maybeAck()
 			if c.keep > 0 && c.due.IsZero() {
 				c.setDue(time.Now().Add(c.latency))
 			}
@@ -127,6 +216,16 @@ func (c *canpReader) check() {
 		if cut := cutShortAt(b[:n]); cut > 0 {
 			ingressStats.cutBatches.Add(1)
 			c.keepFrames(cut)
+			continue
+		}
+		// A whole batch: one already received (sent again after a reconnect) is
+		// dropped; either way it is acknowledged.
+		var key [12]byte
+		copy(key[:], b[8:20])
+		c.lastSeq, c.haveSeq = binary.BigEndian.Uint32(b[8:12]), true
+		if !c.pool.seen.add(key) {
+			ingressStats.dupBatches.Add(1)
+			c.scan += n
 			continue
 		}
 		c.keepFrames(n)
@@ -243,7 +342,7 @@ func (c *canpReader) finish() {
 	c.cur = nil
 }
 
-//  returns where a new batch header starts inside batch, or 0 if none does
+// returns where a new batch header starts inside batch, or 0 if none does
 func cutShortAt(batch []byte) int {
 	for k := 1; k < len(batch); k++ {
 		i := bytes.Index(batch[k:], canpMagicBytes)
@@ -258,7 +357,7 @@ func cutShortAt(batch []byte) int {
 	return 0
 }
 
-//  checks whatever part of a header starting with the magic is in h
+// checks whatever part of a header starting with the magic is in h
 func looksLikeHeader(h []byte) bool {
 	if len(h) >= 6 && binary.BigEndian.Uint16(h[4:6]) != canpVersion {
 		return false

@@ -372,7 +372,21 @@ type rollupSeries struct {
 	done   int64  // buckets at or before this time, ns, are written; a frame at or before it is late
 	open   []rollupBucket
 	spare  [][]rollupAcc // accumulators of written buckets, for reuse
+
+	// Seconds the car resends after a dropout come after done. written keeps the
+	// seconds this series has written (pruned to rollupWrittenKeep), and a frame
+	// for a second that is not in it goes to a late bucket instead of being left
+	// out of the rollups: the late buckets close as their own stream moves on, or
+	// once no late frame has come for rollupIdle.
+	written     map[int64]struct{}
+	late        []rollupBucket
+	lateNewest  int64     // newest late frame time, ns
+	lateTouched time.Time // when a late frame last came, by s.now
 }
+
+// rollupWrittenKeep is how far back (ns, before done) a series remembers the
+// seconds it wrote; resent data older than that is in the frame rows only.
+const rollupWrittenKeep = 2 * 3600 * rollupNS
 
 // rollupBucket is one second of a series: sec is its start, ns.
 type rollupBucket struct {
@@ -431,8 +445,11 @@ func (s *frameSession) rollupBucketFor(l *frameLayout, page int16, tNS int64) []
 	}
 	sec := rollupSecond(tNS)
 	if sec <= ser.done {
-		s.rollupLate++
-		return nil
+		if _, ok := ser.written[sec]; ok || sec < ser.done-rollupWrittenKeep {
+			s.rollupLate++
+			return nil
+		}
+		return s.lateBucketFor(ser, sec, tNS)
 	}
 	if tNS > ser.newest {
 		ser.newest = tNS
@@ -446,6 +463,57 @@ func (s *frameSession) rollupBucketFor(l *frameLayout, page int16, tNS int64) []
 	acc := ser.spareAcc(len(l.fields))
 	ser.open = append(ser.open, rollupBucket{sec: sec, acc: acc})
 	return acc
+}
+
+// lateBucketFor returns the late bucket of second sec of ser, closing the late
+// buckets the resent stream has moved rollupLagNS past.
+func (s *frameSession) lateBucketFor(ser *rollupSeries, sec, tNS int64) []rollupAcc {
+	ser.lateTouched = s.now()
+	if tNS > ser.lateNewest {
+		ser.lateNewest = tNS
+		s.closeLate(ser, tNS-rollupLagNS)
+	}
+	for i := range ser.late {
+		if ser.late[i].sec == sec {
+			return ser.late[i].acc
+		}
+	}
+	acc := ser.spareAcc(len(ser.l.fields))
+	ser.late = append(ser.late, rollupBucket{sec: sec, acc: acc})
+	return acc
+}
+
+// closeLate writes the late buckets of ser at or before cut.
+func (s *frameSession) closeLate(ser *rollupSeries, cut int64) {
+	keep := ser.late[:0]
+	for _, b := range ser.late {
+		if b.sec > cut {
+			keep = append(keep, b)
+			continue
+		}
+		if _, ok := ser.written[b.sec]; !ok {
+			s.appendRollupRow(ser, b)
+			ser.markWritten(b.sec)
+		}
+		ser.spare = append(ser.spare, b.acc)
+	}
+	ser.late = keep
+}
+
+// markWritten notes that second sec of ser is written, and forgets seconds
+// older than rollupWrittenKeep before done.
+func (ser *rollupSeries) markWritten(sec int64) {
+	if ser.written == nil {
+		ser.written = make(map[int64]struct{})
+	}
+	ser.written[sec] = struct{}{}
+	if len(ser.written) > 2*int(rollupWrittenKeep/rollupNS) {
+		for k := range ser.written {
+			if k < ser.done-rollupWrittenKeep {
+				delete(ser.written, k)
+			}
+		}
+	}
 }
 
 // newRollupSeries starts the series of page of l.
@@ -483,6 +551,7 @@ func (s *frameSession) closeRollups(ser *rollupSeries, cut int64) {
 			continue
 		}
 		s.appendRollupRow(ser, b)
+		ser.markWritten(b.sec)
 		ser.spare = append(ser.spare, b.acc)
 	}
 	ser.open = keep
@@ -494,7 +563,22 @@ func (s *frameSession) closeRollups(ser *rollupSeries, cut int64) {
 // frames, or by finish. The car's clock is not compared with the wall clock. It runs
 // on appendLoop's timer, so it shares the session with the frames.
 func (s *frameSession) closeIdleRollups() {
-	if s == nil || s.lastFrame.IsZero() || s.now().Sub(s.lastFrame) < rollupIdle {
+	if s == nil {
+		return
+	}
+	// Late buckets close once their resent stream has gone quiet, whether or not
+	// live frames still come.
+	lateClosed := false
+	for _, ser := range s.rollups {
+		if len(ser.late) > 0 && s.now().Sub(ser.lateTouched) >= rollupIdle {
+			s.closeLate(ser, ser.lateNewest)
+			lateClosed = true
+		}
+	}
+	if lateClosed {
+		s.flush()
+	}
+	if s.lastFrame.IsZero() || s.now().Sub(s.lastFrame) < rollupIdle {
 		return
 	}
 	open := false
@@ -653,6 +737,7 @@ func (s *frameSession) flush() {
 func (s *frameSession) finish() {
 	for _, ser := range s.rollups {
 		s.closeRollups(ser, ser.newest)
+		s.closeLate(ser, ser.lateNewest)
 	}
 	if s.endMs != s.sentEndMs {
 		s.appendSession()

@@ -105,6 +105,22 @@ static const char *NTP_SERVERS[] =
 #define CAR_STATIC_DNS "1.1.1.1"
 #endif
 
+/*
+ * Batches wait in the resend buffer until the server acknowledges them
+ * ("ACK1" + big-endian seq of the newest batch it has). After a reconnect
+ * everything not acknowledged is sent again, so a link dropout costs no data
+ * as long as it is shorter than the buffer (RESEND_SLOTS batches, ~1.9 KB
+ * each: 32768 is ~60 MB, about 10-18 minutes at the car's rate). A server
+ * that never acknowledges (an older build) is noticed after
+ * ACK_LEGACY_AFTER_MS and then nothing is kept for it.
+ */
+#ifndef RESEND_SLOTS
+#define RESEND_SLOTS 32768
+#endif
+#define ACK_LEGACY_AFTER_MS 10000
+/* Hold video while this many batches wait to be sent. */
+#define VIDEO_BACKLOG_PAUSE 8
+
 #define FIFO_SIZE 16384
 
 #define MAX_BATCH_FRAMES CANP_MAX_BATCH
@@ -829,6 +845,253 @@ static int connect_tcp(void)
             sleep(1);
         }
     }
+}
+
+/* ============================================================
+   RESEND BUFFER AND SENDER THREAD
+   ============================================================ */
+
+#define BATCH_BYTES (sizeof(canpHeader_t) + CANP_MAX_BATCH * sizeof(canpPacket_t))
+
+static void set_video_network_ready(int ready);
+
+typedef struct
+{
+    uint32_t seq;
+    uint32_t len;
+    uint8_t data[BATCH_BYTES];
+} resend_slot_t;
+
+/*
+ * Indexes count batches since start and never wrap back: slot = index % cap.
+ * acked <= sent <= head. [acked, head) are kept; [sent, head) are not sent on
+ * the current connection yet.
+ */
+static resend_slot_t *resend_buf = NULL;
+static uint32_t resend_cap = 0;
+static uint64_t resend_head = 0;
+static uint64_t resend_acked = 0;
+static uint64_t resend_sent = 0;
+static int resend_legacy = 0; /* the server does not acknowledge */
+static pthread_mutex_t resend_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t resend_cond = PTHREAD_COND_INITIALIZER;
+
+static volatile uint64_t stat_resend_dropped = 0; /* batches lost: buffer full */
+static volatile uint64_t stat_resent = 0;         /* batches sent again */
+static volatile uint32_t stat_backlog = 0;        /* batches not yet sent */
+
+static uint64_t hton64(uint64_t v)
+{
+    return ((uint64_t)htonl((uint32_t)v) << 32) | htonl((uint32_t)(v >> 32));
+}
+
+static void resend_init(void)
+{
+    uint32_t cap = RESEND_SLOTS;
+    while (cap >= 256)
+    {
+        resend_buf = calloc(cap, sizeof(resend_slot_t));
+        if (resend_buf)
+            break;
+        cap /= 2;
+    }
+    resend_cap = resend_buf ? cap : 0;
+    printf("[TCP] resend buffer: %u batches (%.1f MB)\n", resend_cap,
+           resend_cap * (double)sizeof(resend_slot_t) / 1e6);
+}
+
+/* Encodes batch and queues it to send; with the buffer full, the oldest batch
+ * still kept is dropped (and counted). */
+static void resend_push(const canpBatch_t *batch)
+{
+    canpHeader_t hdr = {
+        .magic = htonl(CANP_MAGIC),
+        .version = htons(CANP_VERSION),
+        .count = htons(batch->count),
+        .seq = htonl(batch->seq),
+        .timestamp = hton64(batch->timestamp)};
+    uint32_t len = sizeof hdr + batch->count * sizeof batch->packets[0];
+
+    pthread_mutex_lock(&resend_lock);
+    if (resend_head - resend_acked >= resend_cap)
+    {
+        resend_acked++;
+        stat_resend_dropped++;
+        if (resend_sent < resend_acked)
+            resend_sent = resend_acked;
+    }
+    resend_slot_t *slot = &resend_buf[resend_head % resend_cap];
+    slot->seq = batch->seq;
+    slot->len = len;
+    memcpy(slot->data, &hdr, sizeof hdr);
+    memcpy(slot->data + sizeof hdr, batch->packets, len - sizeof hdr);
+    resend_head++;
+    stat_backlog = (uint32_t)(resend_head - resend_sent);
+    pthread_cond_signal(&resend_cond);
+    pthread_mutex_unlock(&resend_lock);
+}
+
+/* Frees every kept batch up to and including seq (seq counts up from 0). */
+static void resend_ack(uint32_t seq)
+{
+    pthread_mutex_lock(&resend_lock);
+    while (resend_acked < resend_sent &&
+           (int32_t)(seq - resend_buf[resend_acked % resend_cap].seq) >= 0)
+        resend_acked++;
+    pthread_mutex_unlock(&resend_lock);
+}
+
+static int send_all(int sock, const uint8_t *p, size_t n)
+{
+    while (n > 0)
+    {
+        ssize_t w = send(sock, p, n, MSG_NOSIGNAL);
+        if (w < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (w == 0)
+            return -1;
+        p += w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+/* Reads whatever acks have arrived, without waiting. Returns -1 when the
+ * server closed the connection. */
+static int read_acks(int sock, uint8_t *acc, int *acc_len, int *got_ack)
+{
+    for (;;)
+    {
+        ssize_t r = recv(sock, acc + *acc_len, 64 - *acc_len, MSG_DONTWAIT);
+        if (r == 0)
+            return -1;
+        if (r < 0)
+            return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? 0 : -1;
+        *acc_len += (int)r;
+        int i = 0;
+        while (*acc_len - i >= 8)
+        {
+            if (memcmp(acc + i, "ACK1", 4) == 0)
+            {
+                uint32_t seq;
+                memcpy(&seq, acc + i + 4, 4);
+                resend_ack(ntohl(seq));
+                *got_ack = 1;
+                i += 8;
+            }
+            else
+            {
+                i++; /* not an ack: resync on the next "ACK1" */
+            }
+        }
+        memmove(acc, acc + i, *acc_len - i);
+        *acc_len -= i;
+    }
+}
+
+/*
+ * The sender owns the connection: it connects (and reconnects, renewing the
+ * network as connect_tcp does), sends queued batches in order, reads acks,
+ * and after a reconnect sends again everything not acknowledged. The packer
+ * in main only queues batches, so a slow or dead link never stops CAN capture.
+ */
+static void *sender_thread(void *arg)
+{
+    (void)arg;
+    int sock = -1;
+    uint8_t acc[64];
+    int acc_len = 0;
+    int got_ack = 0;
+    uint64_t connected_ms = 0;
+    static uint8_t out[BATCH_BYTES];
+
+    for (;;)
+    {
+        if (sock < 0)
+        {
+            set_video_network_ready(0);
+            sock = connect_tcp();
+            acc_len = 0;
+            got_ack = 0;
+            connected_ms = current_time_ms();
+            pthread_mutex_lock(&resend_lock);
+            if (resend_sent > resend_acked)
+                stat_resent += resend_sent - resend_acked;
+            resend_sent = resend_acked; /* send again what was not acknowledged */
+            pthread_mutex_unlock(&resend_lock);
+        }
+
+        if (read_acks(sock, acc, &acc_len, &got_ack) < 0)
+        {
+            close(sock);
+            sock = -1;
+            stat_reconnects++;
+            continue;
+        }
+        if (!got_ack && !resend_legacy &&
+            current_time_ms() - connected_ms > ACK_LEGACY_AFTER_MS)
+        {
+            pthread_mutex_lock(&resend_lock);
+            int sent_any = resend_sent > resend_acked;
+            pthread_mutex_unlock(&resend_lock);
+            if (sent_any)
+            {
+                resend_legacy = 1;
+                printf("[TCP] server sends no acks: nothing is kept to send again\n");
+            }
+        }
+        if (got_ack && resend_legacy)
+            resend_legacy = 0;
+
+        pthread_mutex_lock(&resend_lock);
+        if (resend_legacy)
+            resend_acked = resend_sent;
+        if (resend_sent == resend_head)
+        {
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_nsec += 50 * 1000000L;
+            if (until.tv_nsec >= 1000000000L)
+            {
+                until.tv_sec++;
+                until.tv_nsec -= 1000000000L;
+            }
+            pthread_cond_timedwait(&resend_cond, &resend_lock, &until);
+            pthread_mutex_unlock(&resend_lock);
+            set_video_network_ready(1);
+            continue;
+        }
+        resend_slot_t *slot = &resend_buf[resend_sent % resend_cap];
+        uint32_t len = slot->len;
+        memcpy(out, slot->data, len);
+        uint64_t index = resend_sent;
+        uint32_t backlog = (uint32_t)(resend_head - resend_sent);
+        pthread_mutex_unlock(&resend_lock);
+
+        /* Hold video while CAN is backed up, so a resend gets the uplink. */
+        set_video_network_ready(backlog < VIDEO_BACKLOG_PAUSE);
+
+        if (send_all(sock, out, len) != 0)
+        {
+            close(sock);
+            sock = -1;
+            stat_reconnects++;
+            continue;
+        }
+
+        pthread_mutex_lock(&resend_lock);
+        if (resend_sent == index)
+            resend_sent++;
+        stat_backlog = (uint32_t)(resend_head - resend_sent);
+        pthread_mutex_unlock(&resend_lock);
+        stat_can_sent += (len - sizeof(canpHeader_t)) / sizeof(canpPacket_t);
+        stat_tcp_sends++;
+    }
+    return NULL;
 }
 
 /* ============================================================
@@ -1653,6 +1916,9 @@ static void *debug_thread(void *arg)
         printf("FIFO LEVEL: %u\n", fifo_depth());
         printf("OVERWRITES: %llu\n", (unsigned long long)stat_fifo_overwrites);
         printf("RECONNECTS: %llu\n", (unsigned long long)stat_reconnects);
+        printf("BACKLOG: %u batches\n", stat_backlog);
+        printf("RESENT: %llu batches\n", (unsigned long long)stat_resent);
+        printf("RESEND DROPPED: %llu batches\n", (unsigned long long)stat_resend_dropped);
         printf("VIDEO READY: %d\n", get_video_network_ready());
         printf("VIDEO SENT: %llu\n",
                (unsigned long long)stat_video_frames_sent);
@@ -1689,11 +1955,17 @@ int main(void)
     pthread_create(&timer_can_tid, NULL, timer_can_thread, NULL);
 
     /*
-     * stream_can_gps_v3 remains the sole owner of DHCP and TCP recovery.
-     * The video thread is not started until this initial TCP connection
-     * proves that the network path is working.
+     * The sender thread owns DHCP and TCP recovery from here on. Video is
+     * started after NTP, and the sender holds it off while CAN is backed up.
      */
-    int sock = connect_tcp();
+    resend_init();
+    if (resend_cap == 0)
+    {
+        fprintf(stderr, "[TCP] no memory for the resend buffer\n");
+        return 1;
+    }
+    pthread_t sender_tid;
+    pthread_create(&sender_tid, NULL, sender_thread, NULL);
 
     /*
      * Synchronize CLOCK_REALTIME before telemetry timestamps are created.
@@ -1758,28 +2030,10 @@ int main(void)
                         dt);
                 }
 
-                /*
-                 * Pause UDP before a TCP write that might block. Otherwise
-                 * 720p RTP fills the modem, write() never returns, and the
-                 * server sees CAN die while video keeps flowing.
-                 */
-                if (fifo_depth() >= VIDEO_FIFO_PAUSE_DEPTH)
-                    set_video_network_ready(0);
-
-                if (canpWriteBatch(sock, &batch) <= 0)
-                {
-                    set_video_network_ready(0);
-                    close(sock);
-                    sock = connect_tcp();
-                    set_video_network_ready(1);
-                }
-                else
-                {
-                    stat_can_sent += count;
-                    stat_tcp_sends++;
-                    last_flush = now;
-                    set_video_network_ready(fifo_depth() < VIDEO_FIFO_PAUSE_DEPTH);
-                }
+                /* The sender thread sends it, and again after a dropout
+                 * until the server acknowledges it. */
+                resend_push(&batch);
+                last_flush = now;
             }
         }
     }

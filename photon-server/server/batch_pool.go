@@ -51,6 +51,8 @@ type batchPool struct {
 
 	highWater atomic.Int64 // most buffers ever in flight at once
 	longestNS atomic.Int64 // longest a reader has waited for a free buffer
+
+	seen batchSeen // whole batches received, to drop those a car sends again
 }
 
 func newBatchPool(count, size int) *batchPool {
