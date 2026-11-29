@@ -88,6 +88,7 @@ type Config struct {
 	InfluxToken      string        // env only, so it stays out of process listings
 	InfluxFlush      time.Duration // send buffered rows this long after the first; 0 sends each Write at once
 	InfluxNoSync     bool          // ask InfluxDB to acknowledge before its WAL is saved (no_sync=true)
+	TrustCFIP        bool          // count loopback clients by CF-Connecting-IP (only when cloudflared is the one loopback client)
 	InfluxQueries    int           // history queries to InfluxDB in flight at once, 1 to 64
 	CAN              CANConfig
 	Ingest           poolSizing    // sizes the ingest buffer pool
@@ -318,6 +319,11 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 			cfg.InfluxNoSync = b
 		}
 	}
+	if v := getenvFirst(getenv, "PHOTON_TRUST_CF_IP"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.TrustCFIP = b
+		}
+	}
 	if v := getenvFirst(getenv, "PHOTON_INFLUX_QUERIES"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			cfg.InfluxQueries = n
@@ -382,6 +388,7 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 	var influxDBFlag string
 	var influxFlushFlag time.Duration
 	var influxNoSyncFlag bool
+	var trustCFIPFlag bool
 	var influxQueriesFlag int
 	var ingestRateFlag int
 	var ingestLatencyFlag, ingestStallFlag time.Duration
@@ -413,6 +420,7 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 	fs.StringVar(&influxURLFlag, "influx-url", cfg.InfluxURL, "InfluxDB 3 URL for decoded rows, or 'off'")
 	fs.StringVar(&influxDBFlag, "influx-db", cfg.InfluxDB, "InfluxDB database for decoded rows")
 	fs.DurationVar(&influxFlushFlag, "influx-flush", cfg.InfluxFlush, "send buffered rows to InfluxDB this long after the first one (0 = each batch at once)")
+	fs.BoolVar(&trustCFIPFlag, "trust-cf-ip", cfg.TrustCFIP, "count clients from loopback by their CF-Connecting-IP header, for the login cooldown; set only when cloudflared is the one loopback client (env PHOTON_TRUST_CF_IP)")
 	fs.BoolVar(&influxNoSyncFlag, "influx-no-sync", cfg.InfluxNoSync, "InfluxDB acknowledges before its WAL is saved (faster ack, may lose the last WAL interval on crash, hides some write errors)")
 	fs.IntVar(&influxQueriesFlag, "influx-queries", cfg.InfluxQueries, "history queries to InfluxDB in flight at once, 1 to 64 (env PHOTON_INFLUX_QUERIES)")
 	fs.IntVar(&ingestRateFlag, "ingest-rate", cfg.Ingest.Rate, "peak CAN ingest in bytes/s; sizes the ingest pool")
@@ -478,6 +486,7 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 	cfg.InfluxDB = influxDBFlag
 	cfg.InfluxFlush = influxFlushFlag
 	cfg.InfluxNoSync = influxNoSyncFlag
+	cfg.TrustCFIP = trustCFIPFlag
 	cfg.InfluxQueries = influxQueriesFlag
 	cfg.Ingest = poolSizing{Rate: ingestRateFlag, Latency: ingestLatencyFlag, Stall: ingestStallFlag}
 	cfg.LiveSeconds = liveSecondsFlag

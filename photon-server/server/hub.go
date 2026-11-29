@@ -39,6 +39,7 @@ type hub struct {
 	gate        *ClientGate
 	verifier    *accessVerifier // Cloudflare Access check; nil when that listener is off
 	webDir      string          // static bundle served at /; empty for none
+	trustCFIP   bool            // count loopback clients by CF-Connecting-IP (-trust-cf-ip)
 	liveRun     func() string   // the frame session ID, or "" when there is none
 	ring        *liveRing       // the recent CAN frames that live clients read
 	liveWindow  time.Duration   // how far back a new subscription starts (-live-seconds); 0 = the oldest frame
@@ -82,6 +83,7 @@ func newHub(cfg *Config, gate *ClientGate, liveRun func() string, ring *liveRing
 	h := &hub{
 		gate:         gate,
 		webDir:       cfg.WebDir,
+		trustCFIP:    cfg.TrustCFIP,
 		liveRun:      liveRun,
 		ring:         ring,
 		liveWindow:   cfg.LiveSeconds,
@@ -158,7 +160,7 @@ func (h *hub) handler(cf bool) http.Handler {
 // serveWS runs one protocol v2 connection from upgrade to close: admission, the
 // login and hello, then messages until the client leaves or goes quiet.
 func (h *hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
-	ip := clientIP(r)
+	ip := clientIP(r, h.trustCFIP)
 	if err := h.gate.AdmitIP(ip); err != nil {
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
@@ -607,15 +609,18 @@ func startClients(ctx context.Context, cfg *Config, h *hub) (stop func()) {
 	}
 }
 
-// remoteHost is the host part of an HTTP peer address.
-// clientIP is the address the gate counts a connection against. A connection
-// from this host is the Cloudflare tunnel (cloudflared runs here), which every
-// browser comes through: its peer is always 127.0.0.1, so one browser retrying
-// a wrong password held the login cooldown on everyone. For those, the visitor's
-// own address is taken from CF-Connecting-IP, which Cloudflare sets and a visitor
-// cannot (Cloudflare overwrites it). The header is not trusted from anywhere else.
-func clientIP(r *http.Request) string {
+// clientIP is the address the gate counts a connection against. Behind the
+// Cloudflare tunnel (cloudflared on this host) every browser's peer is
+// 127.0.0.1, so one browser retrying a wrong password held the login cooldown
+// on everyone. With trustCF (-trust-cf-ip), a loopback client is counted by the
+// visitor's own address from CF-Connecting-IP, which Cloudflare sets and
+// overwrites. It is off by default: any other loopback client (an SSH -R
+// tunnel, a local proxy) could set the header and dodge the cooldown.
+func clientIP(r *http.Request, trustCF bool) string {
 	ip := remoteHost(r.RemoteAddr)
+	if !trustCF {
+		return ip
+	}
 	if parsed := net.ParseIP(ip); parsed == nil || !parsed.IsLoopback() {
 		return ip
 	}
@@ -625,6 +630,7 @@ func clientIP(r *http.Request) string {
 	return ip
 }
 
+// remoteHost is the host part of an HTTP peer address.
 func remoteHost(remoteAddr string) string {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {

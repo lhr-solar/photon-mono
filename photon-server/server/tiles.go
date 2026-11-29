@@ -25,9 +25,11 @@ const (
 	tileRawSpanMS = 10000
 	// tileBuckets is how many buckets a tile above level 0 covers.
 	tileBuckets = 1024
-	// tileSealLagMS is how long before now a tile must end to be sealed: InfluxDB's
-	// write delay, with a margin.
-	tileSealLagMS = 2000
+	// tileSealLagMS is how long before now a tile of the live run must end to be
+	// sealed (final, and cached by the hub and the client). The car keeps batches
+	// until they are acknowledged and sends them again after a dropout, up to
+	// about 18 minutes late, so a tile is not final before that.
+	tileSealLagMS = 20 * 60 * 1000
 	// tileRawRows caps the raw samples of one level 0 tile: 10 s at 20 kHz, far above
 	// any one signal's rate. A tile that reaches it is an error, not data.
 	tileRawRows = 200000

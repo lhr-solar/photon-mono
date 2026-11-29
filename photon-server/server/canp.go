@@ -109,6 +109,34 @@ type batchSeen struct {
 	set  map[[12]byte]struct{}
 	ring [][12]byte
 	next int
+	// partial is, for a batch a connection ended partway through, how many of its
+	// frames were kept. The car sends the whole batch again (it was not
+	// acknowledged), and only the frames after those are kept then.
+	partial map[[12]byte]int
+}
+
+// notePartial records that frames of the batch key were kept from a cut-off send.
+func (b *batchSeen) notePartial(key [12]byte, frames int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.partial == nil {
+		b.partial = make(map[[12]byte]int)
+	}
+	if len(b.partial) > 1024 { // only the last few reconnects matter
+		clear(b.partial)
+	}
+	if frames > b.partial[key] {
+		b.partial[key] = frames
+	}
+}
+
+// takePartial returns (and forgets) the frames of batch key kept from a cut-off send.
+func (b *batchSeen) takePartial(key [12]byte) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	k := b.partial[key]
+	delete(b.partial, key)
+	return k
 }
 
 // add records key and reports whether it is new.
@@ -228,6 +256,10 @@ func (c *canpReader) check() {
 			c.scan += n
 			continue
 		}
+		if k := c.pool.seen.takePartial(key); k > 0 {
+			c.keepAfter(n, k)
+			continue
+		}
 		c.keepFrames(n)
 	}
 }
@@ -248,6 +280,24 @@ func (c *canpReader) keepFrames(end int) {
 		ingressStats.batches.Add(1)
 	}
 	c.skip(end)
+}
+
+// keepAfter keeps the whole batch of n bytes at scan without its first k frames,
+// which a connection that ended partway through the same batch already kept.
+func (c *canpReader) keepAfter(n, k int) {
+	count := (n - canpHeaderSize) / canpFrameSize
+	if k >= count {
+		ingressStats.dupBatches.Add(1)
+		c.scan += n
+		return
+	}
+	rest := c.cur[c.scan+canpHeaderSize+k*canpFrameSize : c.scan+n]
+	copy(c.cur[c.keep:], c.cur[c.scan:c.scan+canpHeaderSize])
+	binary.BigEndian.PutUint16(c.cur[c.keep+6:], uint16(count-k))
+	m := copy(c.cur[c.keep+canpHeaderSize:], rest)
+	c.keep += canpHeaderSize + m
+	c.scan += n
+	ingressStats.batches.Add(1)
 }
 
 func (c *canpReader) skip(n int) {
@@ -330,6 +380,11 @@ func (c *canpReader) finish() {
 			end = cut
 		}
 		ingressStats.cutBatches.Add(1)
+		if _, err := batchLength(b); err == nil {
+			var key [12]byte
+			copy(key[:], b[8:20])
+			c.pool.seen.notePartial(key, (end-canpHeaderSize)/canpFrameSize)
+		}
 		c.keepFrames(end)
 		c.check()
 	}

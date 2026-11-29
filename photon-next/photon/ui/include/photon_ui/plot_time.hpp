@@ -148,8 +148,9 @@ inline void extendYFromLineMedian(const std::vector<double>& y, double& lo, doub
 //
 // A signal that flips between two levels sample by sample (Pack V jumping
 // between 99.9 and 122.8 V) has no two neighbours alike, so the median keeps
-// only one level; the range of all values but the top and bottom 1% is taken
-// too, and the axis covers both.
+// only one level; the range of all values but the top and bottom 5% is taken
+// too, and the axis covers both. Each level of such a flip is about half the
+// samples, while glitches rarer than 5% stay out.
 inline void extendYFromLine(const std::vector<double>& y, double& lo, double& hi, bool& have) {
     std::vector<double> all;
     all.reserve(y.size());
@@ -160,7 +161,7 @@ inline void extendYFromLine(const std::vector<double>& y, double& lo, double& hi
     }
     if (all.size() >= 8) {
         std::sort(all.begin(), all.end());
-        const std::size_t skip = std::max<std::size_t>(1, all.size() / 100);
+        const std::size_t skip = std::max<std::size_t>(1, all.size() / 20);
         const double tlo = all[skip];
         const double thi = all[all.size() - 1 - skip];
         if (!have) {

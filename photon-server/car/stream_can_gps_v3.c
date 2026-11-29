@@ -887,6 +887,14 @@ static uint64_t hton64(uint64_t v)
 
 static void resend_init(void)
 {
+    /* Wait on the monotonic clock: NTP steps the wall clock, and a step back
+     * would hold a timed wait until the clock caught up. */
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&resend_cond, &attr);
+    pthread_condattr_destroy(&attr);
+
     uint32_t cap = RESEND_SLOTS;
     while (cap >= 256)
     {
@@ -1017,7 +1025,7 @@ static void *sender_thread(void *arg)
             sock = connect_tcp();
             acc_len = 0;
             got_ack = 0;
-            connected_ms = current_time_ms();
+            connected_ms = now_us() / 1000; /* monotonic: NTP steps the wall clock */
             pthread_mutex_lock(&resend_lock);
             if (resend_sent > resend_acked)
                 stat_resent += resend_sent - resend_acked;
@@ -1033,7 +1041,7 @@ static void *sender_thread(void *arg)
             continue;
         }
         if (!got_ack && !resend_legacy &&
-            current_time_ms() - connected_ms > ACK_LEGACY_AFTER_MS)
+            now_us() / 1000 - connected_ms > ACK_LEGACY_AFTER_MS)
         {
             pthread_mutex_lock(&resend_lock);
             int sent_any = resend_sent > resend_acked;
@@ -1053,7 +1061,7 @@ static void *sender_thread(void *arg)
         if (resend_sent == resend_head)
         {
             struct timespec until;
-            clock_gettime(CLOCK_REALTIME, &until);
+            clock_gettime(CLOCK_MONOTONIC, &until); /* resend_cond waits on it */
             until.tv_nsec += 50 * 1000000L;
             if (until.tv_nsec >= 1000000000L)
             {

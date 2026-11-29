@@ -228,7 +228,7 @@ func (w *dbWriter) Close(wait time.Duration) {
 		w.abandoned.Store(true)
 		select {
 		case <-w.done:
-		case <-time.After(influxMaxBackoff + influxTimeout):
+		case <-time.After(influxMaxBackoff + writeTimeout(w.block)):
 		}
 	}
 	if n := w.dropped.Load(); n > 0 {

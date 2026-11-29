@@ -374,19 +374,25 @@ type rollupSeries struct {
 	spare  [][]rollupAcc // accumulators of written buckets, for reuse
 
 	// Seconds the car resends after a dropout come after done. written keeps the
-	// seconds this series has written (pruned to rollupWrittenKeep), and a frame
-	// for a second that is not in it goes to a late bucket instead of being left
-	// out of the rollups: the late buckets close as their own stream moves on, or
-	// once no late frame has come for rollupIdle.
-	written     map[int64]struct{}
+	// seconds this series has written in the last rollupWrittenKeep (a ring:
+	// slot s%len holds s, in Unix seconds), and a frame for a second that is not
+	// in it goes to a late bucket instead of being left out of the rollups: the
+	// late buckets close as their own stream moves on, or once no late frame has
+	// come for rollupIdle.
+	written     []uint32
 	late        []rollupBucket
 	lateNewest  int64     // newest late frame time, ns
 	lateTouched time.Time // when a late frame last came, by s.now
 }
 
 // rollupWrittenKeep is how far back (ns, before done) a series remembers the
-// seconds it wrote; resent data older than that is in the frame rows only.
-const rollupWrittenKeep = 2 * 3600 * rollupNS
+// seconds it wrote, longer than the car keeps batches to send again; resent
+// data older than that is in the frame rows only. rollupWrittenSlots is the
+// ring that holds them: more slots than seconds kept, 8 KB per series.
+const (
+	rollupWrittenKeep  = 30 * 60 * rollupNS
+	rollupWrittenSlots = 2048
+)
 
 // rollupBucket is one second of a series: sec is its start, ns.
 type rollupBucket struct {
@@ -445,7 +451,7 @@ func (s *frameSession) rollupBucketFor(l *frameLayout, page int16, tNS int64) []
 	}
 	sec := rollupSecond(tNS)
 	if sec <= ser.done {
-		if _, ok := ser.written[sec]; ok || sec < ser.done-rollupWrittenKeep {
+		if ser.isWritten(sec) || sec < ser.done-rollupWrittenKeep {
 			s.rollupLate++
 			return nil
 		}
@@ -491,7 +497,7 @@ func (s *frameSession) closeLate(ser *rollupSeries, cut int64) {
 			keep = append(keep, b)
 			continue
 		}
-		if _, ok := ser.written[b.sec]; !ok {
+		if !ser.isWritten(b.sec) {
 			s.appendRollupRow(ser, b)
 			ser.markWritten(b.sec)
 		}
@@ -500,20 +506,22 @@ func (s *frameSession) closeLate(ser *rollupSeries, cut int64) {
 	ser.late = keep
 }
 
-// markWritten notes that second sec of ser is written, and forgets seconds
-// older than rollupWrittenKeep before done.
+// markWritten notes that second sec (ns) of ser is written.
 func (ser *rollupSeries) markWritten(sec int64) {
 	if ser.written == nil {
-		ser.written = make(map[int64]struct{})
+		ser.written = make([]uint32, rollupWrittenSlots)
 	}
-	ser.written[sec] = struct{}{}
-	if len(ser.written) > 2*int(rollupWrittenKeep/rollupNS) {
-		for k := range ser.written {
-			if k < ser.done-rollupWrittenKeep {
-				delete(ser.written, k)
-			}
-		}
+	u := uint32(sec / rollupNS)
+	ser.written[u%rollupWrittenSlots] = u
+}
+
+// isWritten reports whether second sec (ns) of ser was written within the ring.
+func (ser *rollupSeries) isWritten(sec int64) bool {
+	if ser.written == nil {
+		return false
 	}
+	u := uint32(sec / rollupNS)
+	return ser.written[u%rollupWrittenSlots] == u
 }
 
 // newRollupSeries starts the series of page of l.

@@ -26,7 +26,7 @@ func TestClientIPBehindCloudflare(t *testing.T) {
 		if tc.header != "" {
 			r.Header.Set("Cf-Connecting-Ip", tc.header)
 		}
-		if got := clientIP(r); got != tc.want {
+		if got := clientIP(r, true); got != tc.want {
 			t.Errorf("remote %s, header %q: got %s, want %s", tc.remote, tc.header, got, tc.want)
 		}
 	}
