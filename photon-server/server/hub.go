@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -157,7 +158,7 @@ func (h *hub) handler(cf bool) http.Handler {
 // serveWS runs one protocol v2 connection from upgrade to close: admission, the
 // login and hello, then messages until the client leaves or goes quiet.
 func (h *hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
-	ip := remoteHost(r.RemoteAddr)
+	ip := clientIP(r)
 	if err := h.gate.AdmitIP(ip); err != nil {
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
@@ -607,6 +608,23 @@ func startClients(ctx context.Context, cfg *Config, h *hub) (stop func()) {
 }
 
 // remoteHost is the host part of an HTTP peer address.
+// clientIP is the address the gate counts a connection against. A connection
+// from this host is the Cloudflare tunnel (cloudflared runs here), which every
+// browser comes through: its peer is always 127.0.0.1, so one browser retrying
+// a wrong password held the login cooldown on everyone. For those, the visitor's
+// own address is taken from CF-Connecting-IP, which Cloudflare sets and a visitor
+// cannot (Cloudflare overwrites it). The header is not trusted from anywhere else.
+func clientIP(r *http.Request) string {
+	ip := remoteHost(r.RemoteAddr)
+	if parsed := net.ParseIP(ip); parsed == nil || !parsed.IsLoopback() {
+		return ip
+	}
+	if cf := net.ParseIP(strings.TrimSpace(r.Header.Get("Cf-Connecting-Ip"))); cf != nil {
+		return cf.String()
+	}
+	return ip
+}
+
 func remoteHost(remoteAddr string) string {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
