@@ -5,7 +5,6 @@
 .artifacts-*/
 .external/
 .vscode
-.claude/
 *.exe
 *.dll
 *.obj
