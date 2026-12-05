@@ -1,11 +1,15 @@
 #pragma once
 
 #include "imgui.h"
-#include "photon/control.hpp"
+#include "photon_ui/clock_format.hpp"
 #include "photon_ui/arena.hpp"
+#include "photon_ui/chart_grid.hpp"
+#include "photon_ui/view_document.hpp"
 #include "photon_ui/view_types.hpp"
+#include "photon/control.hpp"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -25,6 +29,11 @@ public:
 
 private:
     CustomViewDocument doc_{};
+    std::map<std::string, ChartGrid> grids_;
+    ChartGrid& grid() { return grids_[active().id]; }
+    double panHistoryRequestS_ = -1.0;
+    bool requestPanHistory_ = true;
+    std::vector<ExploringValueRange> panY1_, panY2_;
     bool loaded_ = false;
     bool dirty_ = false;
     int selectedCell_ = -1;
@@ -35,26 +44,15 @@ private:
     bool renameOpen_ = false;
     bool pickerOpen_ = false;
     std::string status_;
-    int pickerDayIndex_ = -1;
     struct PlotExportJob {
         bool active = false;
-        bool waitDay = false;
         int settleFrames = 0;
         int cell = -1;
         std::string date;
-        std::string path;
         std::string filename;
-        double startMs = 0.0;
-        double readySinceMs = 0.0;
     };
     PlotExportJob export_{};
-    enum class DragKind { None, Move, Resize };
     bool plotScrubbing_ = false;
-    DragKind drag_ = DragKind::None;
-    int dragIndex_ = -1;
-    ViewRect dragStart_{};
-    ImVec2 dragMouse0_{};
-    bool dragDirty_ = false;
     struct LayoutUndo {
         bool have = false;
         int viewIndex = -1;
@@ -63,22 +61,31 @@ private:
         int nextCell = 0;
     };
     LayoutUndo undo_{};
-    LayoutUndo dragUndoPrev_{};
-    bool dragUndoPushed_ = false;
     // Previous frame's plot hover, so every panel can draw one shared crosshair.
     bool sharedHover_ = false;
     double sharedHoverMs_ = 0.0;
     int sharedHoverGen_ = 0;
     int drawGen_ = 0;
-    // Click recenters the current span. A drag slides that same span.
+    // Click sets the playhead. A drag slides the window without seeking.
     bool plotPan_ = false;
+    // Tick formats of the plot being drawn (Y1, Y2): the unit divisor (1000 for
+    // km from m) and the decimals of the range shown. ImPlot formats the ticks
+    // before EndPlot.
+    AxisFormat axisFmt_[2];
     int plotPanCell_ = -1;
     bool plotPanMoved_ = false;
+    bool plotPanTimeMoved_ = false;
+    bool plotPanValueMoved_ = false;
+    bool plotPanValueAllowed_ = false;
     double plotPanLo_ = 0.0;
     double plotPanHi_ = 0.0;
     double plotPanGrabT_ = 0.0;
     float plotPanGrabX_ = 0.0f;
+    float plotPanGrabY_ = 0.0f;
     float plotPanPlotW_ = 1.0f;
+    float plotPanPlotH_ = 1.0f;
+    double plotPanYLo_ = 0.0, plotPanYHi_ = 1.0;
+    double plotPanYRightLo_ = 0.0, plotPanYRightHi_ = 1.0;
     double lastPlotSeekS_ = -1.0;
 
     CustomView& active();
@@ -113,18 +120,16 @@ private:
     void drawGrid(UiContext& ui, ImVec2 size);
     void drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index);
     void updateDrag(ImVec2 origin, float unitW, float unitH);
-    void syncPickerDay(const ClientArena& arena);
-    bool drawDriveDayCombo(UiContext& ui, const char* id, float width);
-    void requestPlotPng(UiContext& ui);
-    void tickPlotExport(UiContext& ui);
-    bool cellHasSamples(const ClientArena& arena, int index) const;
+    void requestPlotPng();
+    void tickPlotExport();
 };
 
 void flushPlotImageExport();
 
 // Telemetry_Status is an empty DBC message and is absent from the recorded logs.
 inline const char* antennaCanNote() {
-    return "Not on CAN. Telemetry_Status (1792) has no fields in carcan_telemcan.dbc and does not appear in the logs.";
+    return "Not on CAN. Telemetry_Status (1792) has no fields in carcan_telemcan.dbc and does not appear in "
+           "the logs.";
 }
 
 // First catalog signal that looks like a radio antenna reading (name contains

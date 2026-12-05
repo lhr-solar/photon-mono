@@ -62,8 +62,11 @@ set(PHOTON_IMGUI_SOURCES
 )
 set(PHOTON_UI_SOURCES
     src/main.cpp
+    src/chart_grid.cpp
+    src/connection.cpp
     src/app.cpp
     src/arena.cpp
+    src/live_v2.cpp
     src/page_url.cpp
     src/client.cpp
     src/signal_map.cpp
@@ -75,27 +78,25 @@ set(PHOTON_UI_SOURCES
     src/analysis_eval.cpp
     src/tile_store.cpp
     src/custom_view.cpp
+    src/view_document.cpp
     src/gg_plot.cpp
     src/log_drawer.cpp
     src/video_decoder.cpp
     src/video_hud.cpp
+    src/video_v2.cpp
     src/widgets.cpp
     src/gl3d/renderer.cpp
     src/gl3d/model.cpp
     src/gl3d/scene.cpp
-    src/screens/analysis.cpp
     src/screens/can.cpp
     src/screens/dashboard.cpp
     src/screens/dynamics.cpp
     src/screens/mechanical.cpp
     src/screens/live.cpp
-    src/screens/network.cpp
     src/screens/pdu.cpp
     src/screens/pit.cpp
     src/screens/plots.cpp
-    src/screens/scene3d.cpp
     src/screens/stubs.cpp
-    src/screens/tracksim.cpp
 )
 
 set(PHOTON_MODELS_DIR "${CMAKE_SOURCE_DIR}/assets/models")
@@ -192,7 +193,7 @@ target_link_options(photon-frontend PRIVATE
     "SHELL:-sINITIAL_MEMORY=67108864"
     "SHELL:-sNO_EXIT_RUNTIME=1"
     "SHELL:-sENVIRONMENT=web"
-    "SHELL:-sEXPORTED_FUNCTIONS=['_main','_photon_on_view_import','_photon_on_analysis_import']"
+    "SHELL:-sEXPORTED_FUNCTIONS=['_main','_photon_on_view_import']"
     "SHELL:-sEXPORTED_RUNTIME_METHODS=['ccall','stringToUTF8']"
     "SHELL:-lwebsocket.js"
     "SHELL:--shell-file=${CMAKE_SOURCE_DIR}/web/shell.html"

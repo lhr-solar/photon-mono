@@ -1,3 +1,5 @@
+#include "photon_ui/clock_format.hpp"
+#include "photon_ui/chart_grid.hpp"
 #include "photon_ui/client.hpp"
 #include "photon_ui/mux.hpp"
 #include "photon_ui/screen.hpp"
@@ -109,11 +111,11 @@ void PduScreen::draw(UiContext& ui) {
     std::vector<double> ampTs(kChannels, 0.0);
     applyMuxSeries(idxT.data(), idxV.data(), idxT.size(), voltT.data(), voltV.data(), voltT.size(), voltOut,
                    &voltTs, kChannels, true);
-    applyMuxSeries(idxT.data(), idxV.data(), idxT.size(), ampT.data(), ampV.data(), ampT.size(), ampOut, &ampTs,
-                   kChannels, true);
+    applyMuxSeries(idxT.data(), idxV.data(), idxT.size(), ampT.data(), ampV.data(), ampT.size(), ampOut,
+                   &ampTs, kChannels, true);
     if (!enT.empty()) {
-        applyMuxSeries(idxT.data(), idxV.data(), idxT.size(), enT.data(), enV.data(), enT.size(), enOut, nullptr,
-                       kChannels, true);
+        applyMuxSeries(idxT.data(), idxV.data(), idxT.size(), enT.data(), enV.data(), enT.size(), enOut,
+                       nullptr, kChannels, true);
     }
     if (!faultT.empty()) {
         applyMuxSeries(idxT.data(), idxV.data(), idxT.size(), faultT.data(), faultV.data(), faultT.size(),
@@ -139,21 +141,23 @@ void PduScreen::draw(UiContext& ui) {
 
     const float gap = theme::kGridGap;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float cardW = std::max(108.0f, (avail.x - gap * 8.0f) / 9.0f);
+    const int columns = std::clamp(static_cast<int>((avail.x + gap) / (108.0f + gap)), 1, 9);
+    const float cardW = (avail.x - gap * (columns - 1)) / columns;
     const float cardH = 86.0f;
     for (int i = 0; i < kChannels; ++i) {
-        if (i % 9 != 0) {
+        if (i % columns != 0) {
             ImGui::SameLine(0.0f, gap);
         }
         ImGui::PushID(i);
         const bool on = channels[i].enabled >= 0.5f;
         const bool bad = channels[i].fault >= 0.5f;
-        ImGui::PushStyleColor(ImGuiCol_Button, bad ? theme::withAlpha(theme::danger(), 0.35f)
-                                                   : (on ? theme::withAlpha(theme::success(), 0.22f) : theme::card()));
+        ImGui::PushStyleColor(ImGuiCol_Button,
+                              bad ? theme::withAlpha(theme::danger(), 0.35f)
+                                  : (on ? theme::withAlpha(theme::success(), 0.22f) : theme::card()));
         char label[96];
         if (channels[i].have) {
-            std::snprintf(label, sizeof(label), "CH %d\n%.2f V\n%.2f A\n%s", i, channels[i].volts, channels[i].amps,
-                          bad ? "FAULT" : (on ? "ON" : "OFF"));
+            std::snprintf(label, sizeof(label), "CH %d\n%.2f V\n%.2f A\n%s", i, channels[i].volts,
+                          channels[i].amps, bad ? "FAULT" : (on ? "ON" : "OFF"));
         } else {
             std::snprintf(label, sizeof(label), "CH %d\n--\n--\n", i);
         }
@@ -166,12 +170,14 @@ void PduScreen::draw(UiContext& ui) {
 
     ImGui::Dummy(ImVec2(0.0f, gap));
     const Channel& sel = channels[selected_];
-    ImGui::Text("Channel %d    %.3f V    %.3f A    %s", selected_, sel.volts, sel.amps,
-                sel.have ? (sel.fault >= 0.5f ? "fault" : (sel.enabled >= 0.5f ? "enabled" : "off")) : "no sample");
+    ImGui::Text(
+        "Channel %d    %.3f V    %.3f A    %s", selected_, sel.volts, sel.amps,
+        sel.have ? (sel.fault >= 0.5f ? "fault" : (sel.enabled >= 0.5f ? "enabled" : "off")) : "no sample");
     theme::pushSmallFont();
-    ImGui::TextColored(theme::mutedFg(),
-                       "Latest sample on each channel. The frame carries one channel index, so the cards fill as "
-                       "the PDU walks the channels.");
+    ImGui::TextColored(
+        theme::mutedFg(),
+        "Latest sample on each channel. The frame carries one channel index, so the cards fill as "
+        "the PDU walks the channels.");
     theme::popSmallFont();
 
     std::vector<double> xs(kChannels);
@@ -181,13 +187,16 @@ void PduScreen::draw(UiContext& ui) {
         ys[static_cast<std::size_t>(i)] = channels[i].have ? static_cast<double>(channels[i].amps) : 0.0;
     }
     theme::pushPlotFont();
-    if (ImPlot::BeginPlot("##pdu-amps", ImVec2(-1.0f, std::max(160.0f, ImGui::GetContentRegionAvail().y)),
-                          ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
-        ImPlot::SetupAxes("channel", "A");
-        ImPlot::SetupAxisLimits(ImAxis_X1, -0.5, kChannels - 0.5, ImPlotCond_Always);
-        ImPlot::PlotBars("A", xs.data(), ys.data(), kChannels, 0.7);
-        ImPlot::EndPlot();
-    }
+    drawChartBoard(
+        "pdu", {{"amps", "Channel current", {0, 0, 24, 16}, [&](ImVec2 size) {
+                     if (ImPlot::BeginPlot("##pdu-amps", size, ImPlotFlags_NoLegend | ImPlotFlags_NoMenus)) {
+                         ImPlot::SetupAxes("channel", "A");
+                         ImPlot::SetupAxisFormat(ImAxis_Y1, formatPlotValue);
+                         ImPlot::SetupAxisLimits(ImAxis_X1, -0.5, kChannels - 0.5, ImPlotCond_Always);
+                         ImPlot::PlotBars("A", xs.data(), ys.data(), kChannels, 0.7);
+                         ImPlot::EndPlot();
+                     }
+                 }}});
     theme::popPlotFont();
     (void)newest;
 }

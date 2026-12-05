@@ -1,26 +1,25 @@
 # photon-next
 
-photon-next is the client stack: a native daemon (`photon-backend`) owns sources, DBC decode, and local storage; a Dear ImGui/ImPlot UI (WASM page or native `photon-ui`) talks to that daemon over a localhost WebSocket. The existing native client (`Photon`) is not modified. The Go ingest server (`photon-server`) owns Saturday storage and starts `photon-index --live-fanout` on the PC.
+photon-next is the client: a Dear ImGui/ImPlot UI (WASM page or native `photon-ui`) that connects straight to the Go server's `/v2` WebSocket. The existing native client (`Photon`) is not modified. The Go ingest server (`photon-server`) is the only backend, and runs on the PC.
 
-On the **PC**, photon-server starts this UI itself (`photon-backend` + `http://127.0.0.1:8080/photon.html`) aimed at loopback fan-out. The **laptop** runs its own `photon-backend` for a different source (`--daq-host <pc>` or `--source pcan`). Both clients pass `--no-live-tail`. Wire format is protocol v1: [docs/protocol.md](docs/protocol.md).
+With `-web-dir`, photon-server serves the page itself (the station bundle does this), at `http://127.0.0.1:6900/photon.html` on the **PC**. On a **laptop**, `photon client <pc-ip>` runs the UI against the PC's `/v2` socket. Wire format is protocol v2: [docs/protocol-v2.md](docs/protocol-v2.md).
 
 ## Architecture
 
 ```
-PCAN / DAQ TCP / log replay
+car, CANP over TCP :6100
                 │
                 ▼
-     photon-backend (photon/daemon)
-       sockets, CANP, sources,
-       TX arm stub, protocol v1
-                │  WebSocket 127.0.0.1:8765
+     photon-server (the PC; the only backend)
+       CANP ingress, video, observer, /v2
+                │  WebSocket /v2, LAN :6900
                 ▼
      ImGui UI  photon/ui
        WASM:   photon.html (web-release preset)
        native: photon-ui.exe (desktop-* presets)
 ```
 
-`photon-server` is the ingest server on the PC. Oracle is a pipe to it. Laptop clients connect to the PC fan-out (`:6500` CANP, `:6700` video). `photon-index --live-fanout` writes `data/tsdb` on the PC.
+`photon-server` is the ingest server on the PC. The Oracle relay box is gone. Laptop clients connect to its `/v2` socket on `:6900`.
 
 ## Layout
 
@@ -33,7 +32,6 @@ PCAN / DAQ TCP / log replay
 | `photon/net` | sockets, WebSocket, client auth |
 | `photon/hw` | PCAN (native only) |
 | `photon/synth` | track-sim solver, analysis |
-| `photon/daemon` | `photon-backend`, `photon-index` |
 | `photon/ui` | ImGui client (`photon-ui` / `photon.html`) |
 | `web/` | shell + Emscripten build/serve scripts |
 | `tools/` | `photon-export`, QA, log analysis |
@@ -51,26 +49,26 @@ cmake --build --preset desktop-debug
 
 | Preset | Builds | Tree |
 | --- | --- | --- |
-| `headless-debug`, `headless-release` | `photon-backend`, `photon-index`, `photon-export`, tests; no SDL, ImGui, or WebView2 | `..\out\build\headless-<config>` |
+| `headless-debug`, `headless-release` | `photon-export`, tests; no SDL, ImGui, or WebView2 | `..\out\build\headless-<config>` |
 | `desktop-debug`, `desktop-release` | all of that plus `photon-ui` | `..\out\build\desktop-<config>` |
 | `web-release` | the WASM page | `..\out\build\web-release` |
 
 The WASM page needs emsdk loaded first, so build it from the repo root with `photon build client --ui web` (`photon setup client --ui web` installs emsdk once).
 
-In a tree, binaries are at `photon\daemon\photon-backend.exe`, `photon\daemon\photon-index.exe`, `photon-ui.exe`, and `photon.html`. Run from a tree, they read `assets\` from this checkout. Install components (`server`, `client`, `desktop`, `web`, `tools`, `symbols`) copy each program with the assets it reads, for running anywhere: `cmake --install ..\out\build\desktop-debug --component client --prefix <dir>`.
+In a tree, binaries are at `photon-ui.exe` and `photon.html`. Run from a tree, they read `assets\` from this checkout. Install components (`server`, `client`, `desktop`, `web`, `tools`, `symbols`) copy each program with the assets it reads, for running anywhere: `cmake --install ..\out\build\desktop-debug --component desktop --prefix <dir>`.
 
 ## Run
 
-The PC console is started by photon-server. On a laptop, `photon client <pc-ip>` from the repo root runs the client bundle. From a tree (or any other source: `--source pcan`):
+photon-server serves the page on the PC (`photon station`). On a laptop, `photon client <pc-ip>` from the repo root runs the client bundle. From a tree:
 
 ```powershell
-..\out\build\desktop-debug\photon\daemon\photon-backend.exe --no-live-tail --daq-host <pc-ip>
+..\out\build\desktop-debug\photon-ui.exe --ws ws://<pc-ip>:6900/v2 --password <password>
 .\web\scripts\serve.ps1
 ```
 
-Open **http://127.0.0.1:8080/photon.html**. Do not open `photon.html` as `file://`. Same UI as a desktop exe: `..\out\build\desktop-debug\photon-ui.exe --ws ws://127.0.0.1:8765`.
+Open **http://127.0.0.1:8080/photon.html**. Do not open `photon.html` as `file://`. The page connects to `ws://127.0.0.1:6900/v2` by default, so run `photon server` on this machine first.
 
-`photon-backend -h` lists the remaining flags (ws port, source, password). You should not need them; the defaults are the deployed topology.
+`photon-ui --ws` takes the server's `/v2` URL (default `ws://127.0.0.1:6900/v2`) and `--password` its password.
 
 ## Tests
 

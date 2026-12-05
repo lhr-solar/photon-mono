@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -86,9 +87,25 @@ func ParseDBC(text string) (*SessionCache, error) {
 	for id, def := range cache.Definitions {
 		def.ValueType = valueTypes[id]
 		cache.Definitions[id] = def
-		cache.byCANID[id.CANID] = append(cache.byCANID[id.CANID], def)
+		key := wireID(id)
+		cache.byCANID[key] = append(cache.byCANID[key], def)
+	}
+	// Map order is random; sort so frame rows list fields the same way every run.
+	cache.layouts = make(map[uint32]*frameLayout, len(cache.byCANID))
+	for key, defs := range cache.byCANID {
+		sort.Slice(defs, func(i, j int) bool { return defs[i].ID.Name < defs[j].ID.Name })
+		cache.layouts[key] = newFrameLayout(defs)
 	}
 	return cache, nil
+}
+
+// wireID is the CAN ID as the car sends it: extended IDs carry bit 31, as in
+// the DBC, so standard and extended IDs with the same number stay apart.
+func wireID(id SignalID) uint32 {
+	if id.Extended {
+		return id.CANID | 0x80000000
+	}
+	return id.CANID
 }
 
 func LoadDBC(path string) (*SessionCache, error) {
@@ -100,5 +117,6 @@ func LoadDBC(path string) (*SessionCache, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse DBC %q: %w", path, err)
 	}
+	cache.DBCSHA = SHA1Hex(data)
 	return cache, nil
 }

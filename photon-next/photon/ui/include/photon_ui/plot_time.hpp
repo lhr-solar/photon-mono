@@ -11,6 +11,27 @@
 
 namespace photon::ui {
 
+inline bool plotTimesCrossGap(double lo, double hi, const std::vector<std::pair<double, double>>& gaps) {
+    for (const auto& gap : gaps) {
+        if (gap.first > hi) break;
+        if (lo < gap.second && hi >= gap.first) return true;
+    }
+    return false;
+}
+
+template <typename Draw>
+inline void forEachPlotSegment(const std::vector<double>& times,
+                               const std::vector<std::pair<double, double>>& gaps, Draw&& draw) {
+    std::size_t start = 0;
+    for (std::size_t i = 1; i < times.size(); ++i) {
+        if (plotTimesCrossGap(times[i - 1], times[i], gaps)) {
+            draw(start, i - start);
+            start = i;
+        }
+    }
+    if (start < times.size()) draw(start, times.size() - start);
+}
+
 inline void capPlotArrays(PlotArrays& a, std::uint32_t maxPoints) {
     if (maxPoints == 0 || a.t.size() <= maxPoints) {
         return;
@@ -36,19 +57,21 @@ inline void capPlotArrays(PlotArrays& a, std::uint32_t maxPoints) {
     }
     while (a.t.size() > maxPoints && a.t.size() >= 2) {
         PlotArrays next;
+        next.gaps = a.gaps;
         next.envelope = true;
         next.incomplete = a.incomplete;
         next.t.reserve((a.t.size() + 1) / 2);
         next.y.reserve((a.t.size() + 1) / 2);
         next.yMin.reserve((a.t.size() + 1) / 2);
         next.yMax.reserve((a.t.size() + 1) / 2);
-        for (std::size_t i = 0; i < a.t.size(); i += 2) {
-            if (i + 1 >= a.t.size()) {
+        for (std::size_t i = 0; i < a.t.size();) {
+            if (i + 1 >= a.t.size() || plotTimesCrossGap(a.t[i], a.t[i + 1], a.gaps)) {
                 next.t.push_back(a.t[i]);
                 next.y.push_back(a.y[i]);
                 next.yMin.push_back(i < a.yMin.size() ? a.yMin[i] : a.y[i]);
                 next.yMax.push_back(i < a.yMax.size() ? a.yMax[i] : a.y[i]);
-                break;
+                ++i;
+                continue;
             }
             const double y0 = a.y[i];
             const double y1 = a.y[i + 1];
@@ -60,28 +83,35 @@ inline void capPlotArrays(PlotArrays& a, std::uint32_t maxPoints) {
             next.y.push_back((y0 + y1) * 0.5);
             next.yMin.push_back(std::min(mn0, mn1));
             next.yMax.push_back(std::max(mx0, mx1));
+            i += 2;
         }
+        if (next.t.size() >= a.t.size()) break;
         a = std::move(next);
     }
 }
 
-inline bool plotArraysAllFinite(const PlotArrays& hist, int n) {
+// True when the first n points can be drawn. A NaN point is a break in the line (a
+// gap, or a span not loaded yet): ImPlot draws nothing there, so it is allowed. An
+// infinite value is not, and at least one point must be finite.
+inline bool plotArraysDrawable(const PlotArrays& hist, int n) {
     if (n <= 0 || static_cast<std::size_t>(n) > hist.t.size() || static_cast<std::size_t>(n) > hist.y.size()) {
         return false;
     }
+    bool anyFinite = false;
     for (int i = 0; i < n; ++i) {
-        if (!std::isfinite(hist.t[static_cast<std::size_t>(i)]) ||
-            !std::isfinite(hist.y[static_cast<std::size_t>(i)])) {
+        const auto k = static_cast<std::size_t>(i);
+        if (std::isinf(hist.t[k]) || std::isinf(hist.y[k])) {
             return false;
         }
-        if (hist.envelope && static_cast<std::size_t>(i) < hist.yMin.size() &&
-            static_cast<std::size_t>(i) < hist.yMax.size() &&
-            (!std::isfinite(hist.yMin[static_cast<std::size_t>(i)]) ||
-             !std::isfinite(hist.yMax[static_cast<std::size_t>(i)]))) {
+        if (std::isfinite(hist.t[k]) && std::isfinite(hist.y[k])) {
+            anyFinite = true;
+        }
+        if (hist.envelope && k < hist.yMin.size() && k < hist.yMax.size() &&
+            (std::isinf(hist.yMin[k]) || std::isinf(hist.yMax[k]))) {
             return false;
         }
     }
-    return true;
+    return anyFinite;
 }
 
 inline void padPlotAxis(double& lo, double& hi) {
@@ -107,19 +137,47 @@ inline void squareEqualLimits(double& x0, double& x1, double& y0, double& y1) {
     y1 = cy + h;
 }
 
-// Axis range from the line that is drawn. A few spikes, and the bucket
-// min/max around a one-second point, must not stretch the scale.
+inline void extendYFromLineMedian(const std::vector<double>& y, double& lo, double& hi, bool& have);
+
+// Axis range from the line that is drawn: all of it, peaks included, except
+// spikes one sample wide. A sensor glitch is a single sample far from both
+// neighbours; a real peak (a burst of current, a temperature rise) lasts longer.
+// Each value is replaced by the median of itself and its two neighbours, which
+// removes one-sample spikes and keeps anything two samples wide or more. NaNs
+// (line breaks) split the line, and short runs are taken as they are.
+//
+// A signal that flips between two levels sample by sample (Pack V jumping
+// between 99.9 and 122.8 V) has no two neighbours alike, so the median keeps
+// only one level; the range of all values but the top and bottom 5% is taken
+// too, and the axis covers both. Each level of such a flip is about half the
+// samples, while glitches rarer than 5% stay out.
 inline void extendYFromLine(const std::vector<double>& y, double& lo, double& hi, bool& have) {
-    std::vector<double> values;
-    values.reserve(y.size());
+    std::vector<double> all;
+    all.reserve(y.size());
     for (double v : y) {
         if (std::isfinite(v)) {
-            values.push_back(v);
+            all.push_back(v);
         }
     }
-    if (values.empty()) {
-        return;
+    if (all.size() >= 8) {
+        std::sort(all.begin(), all.end());
+        const std::size_t skip = std::max<std::size_t>(1, all.size() / 20);
+        const double tlo = all[skip];
+        const double thi = all[all.size() - 1 - skip];
+        if (!have) {
+            lo = tlo;
+            hi = thi;
+            have = true;
+        } else {
+            lo = std::min(lo, tlo);
+            hi = std::max(hi, thi);
+        }
     }
+    extendYFromLineMedian(y, lo, hi, have);
+}
+
+// The median-of-three part of extendYFromLine.
+inline void extendYFromLineMedian(const std::vector<double>& y, double& lo, double& hi, bool& have) {
     auto consider = [&](double v) {
         if (!have) {
             lo = v;
@@ -130,16 +188,31 @@ inline void extendYFromLine(const std::vector<double>& y, double& lo, double& hi
         lo = std::min(lo, v);
         hi = std::max(hi, v);
     };
-    if (values.size() < 8) {
-        for (double v : values) {
-            consider(v);
+    std::size_t i = 0;
+    while (i < y.size()) {
+        if (!std::isfinite(y[i])) {
+            ++i;
+            continue;
         }
-        return;
+        std::size_t end = i;
+        while (end < y.size() && std::isfinite(y[end])) {
+            ++end;
+        }
+        const std::size_t n = end - i;
+        if (n < 3) {
+            for (std::size_t k = i; k < end; ++k) {
+                consider(y[k]);
+            }
+        } else {
+            for (std::size_t k = i; k < end; ++k) {
+                const double a = y[k == i ? k : k - 1];
+                const double b = y[k];
+                const double c = y[k + 1 == end ? k : k + 1];
+                consider(std::max(std::min(a, b), std::min(std::max(a, b), c)));
+            }
+        }
+        i = end;
     }
-    std::sort(values.begin(), values.end());
-    const std::size_t skip = std::max<std::size_t>(1, values.size() / 20);
-    consider(values[skip]);
-    consider(values[values.size() - 1 - skip]);
 }
 
 inline void extendYFromPlot(const PlotArrays& hist, double& lo, double& hi, bool& have) {
@@ -274,6 +347,119 @@ inline void shiftPlotWindow(double& lo, double& hi, double deltaMs, double minBo
         if (lo < minBound) {
             lo = minBound;
         }
+    }
+}
+
+// Exploration keeps the zoomed span, even when it exceeds the recording.
+// Permit margins at the ends while keeping some recorded data in the window.
+inline void panTimeWindow(double& lo, double& hi, double delta, double dataMin = 0.0,
+                          double dataMax = 0.0) {
+    const double span = hi - lo;
+    if (!std::isfinite(delta) || !std::isfinite(lo) || !std::isfinite(hi) || !(span > 0.0)) return;
+    double next = lo + delta;
+    if (dataMax > dataMin) {
+        const double overlap = std::min(span * 0.1, dataMax - dataMin);
+        next = std::clamp(next, dataMin - span + overlap, dataMax - overlap);
+    }
+    lo = std::max(0.0, next);
+    hi = lo + span;
+}
+
+inline void panValueWindow(double& lo, double& hi, double pixelDelta, double plotHeight) {
+    if (!std::isfinite(lo) || !std::isfinite(hi) || !(hi > lo) || !std::isfinite(pixelDelta) ||
+        !std::isfinite(plotHeight) || !(plotHeight > 0.0)) return;
+    const double delta = pixelDelta / plotHeight * (hi - lo);
+    lo += delta;
+    hi += delta;
+}
+
+// Keeps a value zoom (lo..hi) on the data fitted at fitLo..fitHi: the view never
+// leaves the data (see below). Zooming out
+// stops once the axis would show the line from zero (or four times its own
+// range, for data near zero), and the axis never crosses into a sign the data
+// does not have: a pack voltage is not labelled in negative volts. False when
+// there is no fitted data to keep the zoom on.
+inline bool limitValueZoom(double fitLo, double fitHi, double& lo, double& hi) {
+    if (!std::isfinite(fitLo) || !std::isfinite(fitHi) || !(fitHi > fitLo) || !std::isfinite(lo) ||
+        !std::isfinite(hi) || !(hi > lo)) {
+        return false;
+    }
+    const double fit = fitHi - fitLo;
+    const double maxSpan = std::max(fit * 4.0, std::max(std::fabs(fitLo), std::fabs(fitHi)) * 1.25);
+    if (hi - lo > maxSpan) {
+        const double mid = 0.5 * (lo + hi);
+        lo = mid - 0.5 * maxSpan;
+        hi = mid + 0.5 * maxSpan;
+    }
+    // The axis stays on the data, with a quarter of its range to spare either
+    // side: zoomed out, all of it is in view; zoomed in, the view cannot be
+    // dragged more than that past it.
+    const double buffer = 0.25 * fit;
+    fitLo -= buffer;
+    fitHi += buffer;
+    const double span = hi - lo;
+    if (span >= fitHi - fitLo) {
+        if (lo > fitLo) {
+            lo = fitLo;
+            hi = lo + span;
+        } else if (hi < fitHi) {
+            hi = fitHi;
+            lo = hi - span;
+        }
+    } else {
+        if (lo < fitLo) {
+            lo = fitLo;
+            hi = lo + span;
+        } else if (hi > fitHi) {
+            hi = fitHi;
+            lo = hi - span;
+        }
+    }
+    if (fitLo + buffer >= 0.0 && lo < 0.0) {
+        hi -= lo;
+        lo = 0.0;
+    } else if (fitHi - buffer <= 0.0 && hi > 0.0) {
+        lo -= hi;
+        hi = 0.0;
+    }
+    return hi > lo;
+}
+
+// How much one wheel event zooms: a mouse notch (1.0) halves or doubles the span;
+// a trackpad's small steps zoom by as little as they scroll.
+inline double plotWheelZoomFactor(float wheel) {
+    const double f = std::exp2(-static_cast<double>(wheel));
+    return std::clamp(f, 0.25, 4.0);
+}
+
+// Keeps a zoomed time window on a recorded run (runMin..runMax, Unix ms): the
+// widest window is the whole run, and a window is slid back inside it. Past the
+// run there is no data, and a window of a day turns the run into a sliver. A 5%
+// margin is kept at each end.
+// Nothing changes when the run's span is unknown (runMax <= runMin).
+inline void fitWindowToRun(double runMin, double runMax, double& lo, double& hi) {
+    if (!(runMax > runMin) || !std::isfinite(lo) || !std::isfinite(hi) || !(hi > lo)) {
+        return;
+    }
+    // 5% of the run to spare at each end, so its first and last samples are
+    // not drawn against the plot's edge.
+    const double margin = 0.05 * std::max(runMax - runMin, 2000.0);
+    runMin -= margin;
+    runMax += margin;
+    const double runSpan = runMax - runMin;
+    const double span = std::min(hi - lo, runSpan);
+    if (hi - lo > span) {
+        const double mid = 0.5 * (lo + hi);
+        lo = mid - 0.5 * span;
+        hi = lo + span;
+    }
+    if (lo < runMin) {
+        lo = runMin;
+        hi = lo + span;
+    }
+    if (hi > runMin + runSpan) {
+        hi = runMin + runSpan;
+        lo = hi - span;
     }
 }
 

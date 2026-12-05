@@ -374,7 +374,7 @@ void photon_maps3d_start(double lat, double lng, const char* url) {
     char js[512];
     std::snprintf(js, sizeof(js),
                   "window.photonMaps3d&&photonMaps3d.start(%0.8f,%0.8f,'%s')", lat, lng,
-                  jsEscape(url != nullptr ? url : "models/newCar.glb").c_str());
+                  jsEscape(url != nullptr ? url : "").c_str());
     std::fprintf(stderr, "[maps3d] start lat=%.6f lng=%.6f nav=%d ready=%d\n", lat, lng, gNavOk ? 1 : 0,
                  gJsReady ? 1 : 0);
     std::fflush(stderr);

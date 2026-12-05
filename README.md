@@ -1,6 +1,6 @@
 # Photon
 
-Two programs. `photon-server` is the ingest server. `photon-next` is the UI and the daemon that feeds it. Set up and build the pieces a machine needs, then run one and name what the UI is reading.
+Two programs. `photon-server` is the ingest server and the only backend. `photon-next` is the UI. Set up and build the pieces a machine needs, then run one and name what the UI is reading.
 
 ```text
 photon setup [server] [client] [station] [tools] [--ui desktop|web|both] [--pcan] [--build]
@@ -10,7 +10,7 @@ photon clean [--deps]
 
 photon server  [ingest PORT]
 photon station [ingest PORT]
-photon client  [FROM] [--ui desktop|web]
+photon client  [HOST[:PORT]]
 ```
 
 `photon` works the same on Windows, macOS, and Linux. On Windows it is `photon.cmd` (type `photon` or `.\photon` in the repo root); on macOS and Linux it is `./photon`. Both run the Python CLI in `scripts/photon`, which needs Python 3.9 or newer: macOS has it with the Xcode Command Line Tools, Linux distributions ship it, and on Windows `photon setup` installs it with winget if it is missing.
@@ -19,11 +19,11 @@ photon client  [FROM] [--ui desktop|web]
 
 | Word | Builds | Setup installs |
 | --- | --- | --- |
-| `server` | `photon-server`, `photon-sshd`, `photon-index` | CMake, Ninja, clang, Go |
-| `client` | `photon-backend` and the `--ui` (desktop when omitted) | CMake, Ninja, clang, Git |
+| `server` | `photon-server`, `photon-sshd` | CMake, Ninja, clang, Go |
+| `client` | the UI that `--ui` names (desktop when omitted) | CMake, Ninja, clang, Git |
 | `--ui desktop` | `photon-ui` | SDL2 (Linux only; elsewhere the build fetches it) |
 | `--ui web` | the page, `ui\photon.html` and `ui\models\` | emsdk 6.0.13 |
-| `station` | `server` and `client --ui web` | both |
+| `station` | `server` and `client`, plus the page in `ui\` | both |
 | `tools` | `photon-export`, `photon-observer` | CMake, Ninja, clang, Go |
 
 Where setup gets them:
@@ -34,7 +34,7 @@ Where setup gets them:
 | macOS | the Xcode Command Line Tools (Apple's clang and git), and Homebrew for the rest |
 | Linux | apt, dnf, pacman, or zypper, whichever is there, through `sudo`; clang 17+ and Go 1.21+ (which fetches the Go version `go.mod` asks for) |
 
-Plain `photon build` and `photon setup` mean `server client`. `--pcan` adds the PEAK driver for `photon client pcan`, on Windows only (PCAN is Windows-only for now). `setup --build` builds the same words when setup finishes. The desktop UI on macOS and Linux has no OSM 3D map overlay or video decode yet; both are Windows-only.
+Plain `photon build` and `photon setup` mean `server client`. `--pcan` adds the PEAK PCAN driver, on Windows only. `setup --build` builds the same words when setup finishes. The desktop UI on macOS and Linux has no OSM 3D map overlay or video decode yet; both are Windows-only.
 
 ```text
 photon setup station --build      PC: ingest server plus the page it serves
@@ -48,9 +48,9 @@ A build compiles in `out\build` and then assembles runnable bundles in `out\dist
 
 | Bundle | Holds | Run with |
 | --- | --- | --- |
-| `out\dist\server` | `photon-server`, `photon-sshd`, `photon-index`, `assets\dbc` | `photon server` |
-| `out\dist\station` | the server bundle, plus `photon-backend`, `assets\tracks`, and the page in `ui\` | `photon station` |
-| `out\dist\client` | `photon-backend`, `assets\dbc`, `assets\tracks`, and the UIs that were built: `photon-ui` with `assets\fonts`, `models`, `maps3d.*`, and/or the page in `ui\` | `photon client` |
+| `out\dist\server` | `photon-server`, `photon-sshd`, `assets\dbc` | `photon server` |
+| `out\dist\station` | the server bundle, plus the client UI and the page in `ui\` | `photon station` |
+| `out\dist\client` | the UIs that were built: `photon-ui` with `assets\fonts`, `models`, `maps3d.*`, and/or the page in `ui\` | `photon client` |
 | `out\dist\tools` | `photon-export`, `photon-observer` | by hand |
 | `out\dist\symbols` | Windows only: `.pdb` files from the most recent build, for the `.exe` files that have them | |
 
@@ -60,7 +60,7 @@ The C++ half comes from CMake presets in `photon-next\CMakePresets.json`:
 
 | Preset | Tree | Used for |
 | --- | --- | --- |
-| `headless-debug`, `headless-release` | `out\build\headless-<config>` | `server`, `tools`, and a client without the desktop UI; never fetches SDL, ImGui, or WebView2 |
+| `headless-debug`, `headless-release` | `out\build\headless-<config>` | `server` and `tools`; never fetches SDL, ImGui, or WebView2 |
 | `desktop-debug`, `desktop-release` | `out\build\desktop-<config>` | any build with `--ui desktop` (all native targets) |
 | `web-release` | `out\build\web-release` | the page; `photon build` loads emsdk, runs it, and stamps the page (`scripts/photon/web.py`) |
 
@@ -74,11 +74,11 @@ The tests live under `tests\`: `native` (the C++ tests CTest runs), `web` (the v
 
 | Word | Runs |
 | --- | --- |
-| `go` | `go vet` and the photon-server package tests: config, client gate, store recovery, RTP/RTCP, video store, locate, UDP fan-out, VPT, local UI |
+| `go` | `go vet` and the photon-server package tests: config, client gate, store recovery, RTP/RTCP, video store, VPT |
 | `native` | `cmake --build` and `ctest --preset` in each native tree built for `--config` (`photon-tests`, `photon-export-tests`), and the video decoder glue test under Node |
-| `e2e` | `tests\e2e` against `out\dist`: backend log replay from `client`, a whole `station` fed the example clip (segments, byte-exact fan-out, auth, observer, live TSDB, export, the page in headless Chrome or Edge, clean shutdown), and `photon-index` import with `photon-export` |
+| `e2e` | `tests\e2e` against `out\dist`: `test_canp` (the Linux CANP source into photon-server) and `test_station` (the station bundle: the page served, `/v2` hello_ack, a wrong token refused, the observer reports v2) |
 
-Plain `photon test` runs all three. Build first. The station test needs ports 8765 and 8080, so it skips beside a running station. `--strict` turns those skips, and any bundle that was not built, into failures. `photon-server\cache` is unfinished and not run; `python tests/go/run.py test ./cache` from the repository root shows where it stands. `tests\e2e\test_canp.py` builds the car-side CANP source with gcc and runs it against `photon-server`, so it only runs on Linux.
+Plain `photon test` runs all three. Build first. The station test needs its ports free, so it skips beside a running station. `--strict` turns those skips, and any bundle that was not built, into failures. `photon-server\cache` is unfinished and not run; `python tests/go/run.py test ./cache` from the repository root shows where it stands. `tests\e2e\test_canp.py` builds the car-side CANP source with gcc and runs it against `photon-server`, so it only runs on Linux.
 
 For focused Go checks, run `python tests/go/run.py test -run TestDefaultConfig ./server` from the repository root. The runner accepts `test`, `vet`, or `list` followed by ordinary Go flags and package names, resolved from `photon-server`. Bare `go test` does not load the relocated tests; use the runner or `photon test go`.
 
@@ -88,28 +88,25 @@ For focused Go checks, run `python tests/go/run.py test -run TestDefaultConfig .
 
 ## Run
 
-`server` is ingest only. The DAQ dials port `6100`; `ingest PORT` moves that port. `station` runs the server and the web UI together, with the UI on this machine's fan-out.
+`server` runs photon-server without the page. The car dials CANP on port `6100`; `ingest PORT` moves that port. Clients connect to `/v2` on port `6900`. `station` runs the same server with the page in its `ui\` folder, so the page is at http://127.0.0.1:6900/photon.html.
 
-`client` is the UI. FROM says what it reads:
+`client` is the desktop UI. Its one argument names the server it reads:
 
-| FROM | Reads |
+| Argument | Reads |
 | --- | --- |
-| nothing | the server on this machine, `127.0.0.1:6500` |
-| `HOST[:PORT]` | that server's fan-out; the port defaults to `6500` |
-| `oracle` | the public Oracle pipe, `150.136.85.207:6110` |
-| `pcan` | a USB PCAN on this machine |
-| a path | a VSD1 log or an `on_track` folder, replayed |
+| nothing | this machine's server, `127.0.0.1:6900` |
+| `HOST[:PORT]` | that server's `/v2` socket; the port defaults to `6900` |
 
-Video comes from the same host on TCP `:6700` and UDP `:6800`. `--ui` picks the desktop window or the page when both are built; desktop wins otherwise.
+`photon client oracle`, `photon client pcan` and a log path are retired; they fail with a message. The old fan-out and video ports (`:6500`, `:6700`, `:6800`) are retired too. The page is not a client: `photon client --ui web` fails, and the server serves the page (`photon station`).
 
 ```text
-photon client                          the server on this PC
+photon client                          this PC's server, 127.0.0.1:6900
 photon client 10.0.0.5                 the PC from a laptop
-photon client oracle --ui web          the public pipe, in the browser
-photon client examples\brainerd-30s    replay the sample clip
+photon client 10.0.0.5:6900            the same, with the port named
+photon station                         the PC: the server and the page it serves
 ```
 
-`PHOTON_PASSWORD` defaults to `laptop`. `PHOTON_DATA_DIR` defaults to `data\` in this repo. Flags after the use case are passed through to `photon-server` or `photon-backend`. Add `--dry-run` to any command to print what it would run.
+`PHOTON_PASSWORD` defaults to `laptop`. `PHOTON_DATA_DIR` defaults to `data\` in this repo. Flags after the use case are passed through to `photon-server` or `photon-ui`. Add `--dry-run` to any command to print what it would run.
 
 On Ubuntu, `scripts/photon.sh build` and `scripts/photon.sh station` do the same two jobs. The build needs clang, cmake, git, python3, and Go 1.26.4 from go.dev, and installs emsdk into `photon-next/.external` the first time. There is no desktop `photon-ui` on Linux; open the page.
 

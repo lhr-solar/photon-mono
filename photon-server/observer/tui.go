@@ -33,17 +33,48 @@ type metadata struct {
 	Goroutines  int       `json:"goroutines"`
 	MemoryBytes uint64    `json:"memory_bytes"`
 	Ingress     ingress   `json:"ingress"`
-	Clients     clients   `json:"clients"`
+	Clients     v2Meta    `json:"clients"`
 	Queue       queue     `json:"queue"`
 	Storage     storage   `json:"storage"`
 	Video       videoMeta `json:"video"`
+	CAN         canMeta   `json:"can"`
+	Config      config    `json:"config"`
+	// Reply is set only on the line answering a command; that line has no
+	// other fields.
+	Reply *reply `json:"reply"`
+}
+
+type canMeta struct {
+	Enabled    bool   `json:"enabled"`
+	Frames     uint64 `json:"frames"`
+	Rows       uint64 `json:"rows"`
+	UnknownID  uint64 `json:"unknown_id"`
+	Short      uint64 `json:"short"`
+	UnknownMux uint64 `json:"unknown_mux"`
+}
+
+type config struct {
+	CAN canConfig `json:"can"`
+}
+
+type canConfig struct {
+	Decode      bool   `json:"decode"`
+	DBCDir      string `json:"dbc_dir"`
+	SampleRates []struct {
+		Messages string  `json:"messages"`
+		Hz       float64 `json:"hz"`
+	} `json:"sample_rates"`
+}
+
+type reply struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error"`
 }
 
 type videoMeta struct {
 	Listening     bool   `json:"listening"`
 	BytesStored   uint64 `json:"bytes_stored"`
 	SegmentCount  int    `json:"segment_count"`
-	LiveClients   int    `json:"live_clients"`
 	LastReceiveMS int64  `json:"last_receive_ms"`
 }
 
@@ -70,16 +101,25 @@ type client struct {
 	WriteFailures uint64 `json:"write_failures"`
 }
 
-type clients struct {
-	Active         int      `json:"active"`
-	Total          uint64   `json:"total"`
-	Bytes          uint64   `json:"bytes"`
-	Messages       uint64   `json:"messages"`
-	MaxLag         uint64   `json:"max_lag"`
-	LastSendMS     int64    `json:"last_send_ms"`
-	WriteFailures  uint64   `json:"write_failures"`
-	AcceptFailures uint64   `json:"accept_failures"`
-	Clients        []client `json:"clients"`
+// v2Meta is the protocol v2 part of the server's metadata. The old client
+// fan-out is gone, so the observer's client pane shows these counts.
+type v2Meta struct {
+	LANListening    bool   `json:"lan_listening"`
+	CFListening     bool   `json:"cf_listening"`
+	Clients         int    `json:"clients"`
+	AuthFailures    uint64 `json:"auth_failures"`
+	LiveRingFrames  int    `json:"live_ring_frames"`
+	LiveRingHead    uint64 `json:"live_ring_head"`
+	LiveSubscribers int    `json:"live_subscribers"`
+	LiveGaps        uint64 `json:"live_gaps"`
+	LiveSamplesSent uint64 `json:"live_samples_sent"`
+	TilesServed     uint64 `json:"tiles_served"`
+	TileStalls      uint64 `json:"tile_stalls"`
+	TileCacheBytes  int64  `json:"tile_cache_bytes"`
+	VideoClients    int    `json:"video_clients"`
+	VideoFrames     uint64 `json:"video_frames"`
+	VideoBytes      uint64 `json:"video_bytes"`
+	VideoSkips      uint64 `json:"video_skips"`
 }
 
 type queue struct {
@@ -140,7 +180,13 @@ const (
 
 type model struct {
 	decoder                 *json.Decoder
+	commands                io.Writer // the same connection; settings changes go back on it
 	data                    metadata
+	canRate                 float64 // decoded frames per second
+	canStatus               string  // the server's answer to the last change
+	canStatusOK             bool
+	editingDBC              bool
+	dbcInput                textinput.Model
 	err                     error
 	width                   int
 	height                  int
@@ -226,9 +272,46 @@ func read(decoder *json.Decoder) tea.Cmd {
 	}
 }
 
+// sendFailedMsg reports a command that could not be written to the server.
+type sendFailedMsg struct{ err error }
+
+// setCAN asks the server to change CAN settings. The answer arrives as a reply
+// line among the metadata.
+func setCAN(w io.Writer, change map[string]any) tea.Cmd {
+	return func() tea.Msg {
+		line, err := json.Marshal(map[string]any{"set": map[string]any{"can": change}})
+		if err == nil {
+			_, err = w.Write(append(line, '\n'))
+		}
+		if err != nil {
+			return sendFailedMsg{err}
+		}
+		return nil
+	}
+}
+
 func (m model) Init() tea.Cmd { return tea.Batch(read(m.decoder), blink()) }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.editingDBC {
+		if key, ok := msg.(tea.KeyPressMsg); ok {
+			switch key.String() {
+			case "enter":
+				m.editingDBC = false
+				m.dbcInput.Blur()
+				m.canStatus, m.canStatusOK = "loading DBCs…", true
+				return m, setCAN(m.commands, map[string]any{"dbc_dir": m.dbcInput.Value()})
+			case "esc":
+				m.editingDBC = false
+				m.dbcInput.Blur()
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.dbcInput, cmd = m.dbcInput.Update(msg)
+			return m, cmd
+		}
+	}
+
 	var filterCmd tea.Cmd
 	if m.filtering {
 		if key, ok := msg.(tea.KeyPressMsg); ok {
@@ -275,6 +358,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.filterInput.SetValue("")
 			return m, m.filterInput.Focus()
 		}
+		if msg.String() == "e" && !m.data.StartTime.IsZero() {
+			on := !m.data.Config.CAN.Decode
+			if on {
+				m.canStatus = "loading DBCs…"
+			} else {
+				m.canStatus = "turning decoding off…"
+			}
+			m.canStatusOK = true
+			return m, setCAN(m.commands, map[string]any{"decode": on})
+		}
+		if msg.String() == "c" && !m.data.StartTime.IsZero() {
+			m.editingDBC = true
+			m.dbcInput.SetValue(m.data.Config.CAN.DBCDir)
+			m.dbcInput.CursorEnd()
+			return m, m.dbcInput.Focus()
+		}
 		if msg.String() == "s" && m.focus == 1 {
 			m.packetSort = (m.packetSort + 1) % 3
 			m.setStorageRows()
@@ -294,11 +393,26 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dot = !m.dot
 		m.setStorageRows()
 		return m, tea.Batch(blink(), filterCmd)
+	case sendFailedMsg:
+		m.canStatus, m.canStatusOK = "could not send: "+msg.err.Error(), false
+		return m, nil
 	case metadata:
+		if msg.Reply != nil {
+			// A reply line answers a command; the metadata shown stays as it is.
+			if msg.Reply.OK {
+				m.canStatus, m.canStatusOK = "applied", true
+			} else {
+				m.canStatus, m.canStatusOK = msg.Reply.Error, false
+			}
+			return m, read(m.decoder)
+		}
 		decodeStorage(&msg.Storage)
 		seconds := 0.0
 		if !m.data.CurrentTime.IsZero() {
 			seconds = msg.CurrentTime.Sub(m.data.CurrentTime).Seconds()
+			if seconds > 0 && msg.CAN.Frames >= m.data.CAN.Frames {
+				m.canRate = float64(msg.CAN.Frames-m.data.CAN.Frames) / seconds
+			}
 			if seconds > 0 && msg.Ingress.Bytes >= m.data.Ingress.Bytes &&
 				msg.Ingress.Reads >= m.data.Ingress.Reads {
 				m.prevByteRate, m.prevReadRate = m.byteRate, m.readRate
@@ -310,34 +424,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.rateLen++
 				}
 			}
-			if seconds > 0 && msg.Clients.Bytes >= m.data.Clients.Bytes &&
-				msg.Clients.Messages >= m.data.Clients.Messages {
+			if seconds > 0 && msg.Clients.VideoBytes >= m.data.Clients.VideoBytes &&
+				msg.Clients.LiveSamplesSent >= m.data.Clients.LiveSamplesSent {
 				m.prevClientByteRate = m.clientByteRate
 				m.prevClientMessageRate = m.clientMessageRate
-				m.clientByteRate = float64(msg.Clients.Bytes-m.data.Clients.Bytes) / seconds
-				m.clientMessageRate = float64(msg.Clients.Messages-m.data.Clients.Messages) / seconds
+				m.clientByteRate = float64(msg.Clients.VideoBytes-m.data.Clients.VideoBytes) / seconds
+				m.clientMessageRate = float64(msg.Clients.LiveSamplesSent-m.data.Clients.LiveSamplesSent) / seconds
 			}
 		}
 		m.clientGeneration++
-		for _, client := range msg.Clients.Clients {
-			rate, exists := m.clientRates[client.ID]
-			if !exists {
-				rate = &clientRate{}
-				m.clientRates[client.ID] = rate
-			}
-			if exists && seconds > 0 && client.Bytes >= rate.bytes && client.Messages >= rate.messages {
-				rate.prevByteRate = rate.byteRate
-				rate.byteRate = float64(client.Bytes-rate.bytes) / seconds
-				rate.rate = float64(client.Messages-rate.messages) / seconds
-				rate.points[rate.at] = tslc.TimePoint{Time: msg.CurrentTime, Value: rate.byteRate / 1024}
-				rate.at = (rate.at + 1) % len(rate.points)
-				if rate.len < len(rate.points) {
-					rate.len++
-				}
-			}
-			rate.bytes, rate.messages = client.Bytes, client.Messages
-			rate.generation = m.clientGeneration
-		}
 		for id, rate := range m.clientRates {
 			if rate.generation != m.clientGeneration {
 				delete(m.clientRates, id)
@@ -433,6 +528,12 @@ func (m *model) resize() {
 	m.clientTable.SetWidth(listWidth)
 	m.setClientRows()
 	reservedRows := 39
+	// The CAN panel: its two columns side by side from 100 wide, stacked below.
+	if w >= 100 {
+		reservedRows += 9
+	} else {
+		reservedRows += 16
+	}
 	if !m.packetDetailsHorizontal {
 		reservedRows += 6
 	}
@@ -627,6 +728,52 @@ func (m model) ingressText() string {
 	)
 }
 
+// canText is the CAN decoding panel: what decoding is doing, the settings it
+// runs with, and the server's answer to the last change. Rows have nowhere to
+// go until the DB writer exists, so this is the place to see decoding work.
+func (m model) canText() string {
+	can, cfg := m.data.CAN, m.data.Config.CAN
+	state := styledRow("Decoding", "off", muted)
+	if cfg.Decode {
+		state = styledRow("Decoding", "on", lipgloss.NewStyle().Foreground(green).Bold(true))
+	}
+	dir := cfg.DBCDir
+	if dir == "" {
+		dir = "(none)"
+	}
+	stats := lipgloss.JoinVertical(lipgloss.Left,
+		title.Render("CAN"),
+		state,
+		row("DBC dir", dir),
+		styledRow("Frames", fmt.Sprintf("%d  %.0f/s", can.Frames, m.canRate),
+			metricStyle(can.Frames > 0, blue)),
+		row("Rows", fmt.Sprint(can.Rows)),
+		styledRow("Raw", fmt.Sprintf("%d unknown ID  %d short  %d mux", can.UnknownID, can.Short, can.UnknownMux),
+			metricStyle(can.UnknownID+can.Short+can.UnknownMux > 0, yellow)),
+	)
+
+	rates := []string{title.Render("Sample rates")}
+	for _, r := range cfg.SampleRates {
+		rates = append(rates, muted.Render(fmt.Sprintf("%5.0f Hz  ", r.Hz))+value.Render(r.Messages))
+	}
+	if len(cfg.SampleRates) == 0 {
+		rates = append(rates, muted.Render("none"))
+	}
+	if m.canStatus != "" {
+		style := lipgloss.NewStyle().Foreground(green)
+		if !m.canStatusOK {
+			style = lipgloss.NewStyle().Foreground(red)
+		}
+		rates = append(rates, "", style.Render(m.canStatus))
+	}
+	ratesText := lipgloss.JoinVertical(lipgloss.Left, rates...)
+
+	if m.width >= 100 {
+		return lipgloss.JoinHorizontal(lipgloss.Top, stats, "    ", ratesText)
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, stats, "", ratesText)
+}
+
 func (m *model) resizeChart() {
 	available := blockContentWidth(max(24, m.width)) - lipgloss.Width(m.ingressText()) - 2
 	m.ingressHorizontal = available >= 28
@@ -707,11 +854,9 @@ func (m *model) resizeQueueBar() {
 }
 
 func (m *model) setClientRows() {
-	rows := make([]table.Row, 0, len(m.data.Clients.Clients))
-	for _, client := range m.data.Clients.Clients {
-		rows = append(rows, table.Row{client.ID})
-	}
-	m.clientTable.SetRows(rows)
+	// The server sends no per-client list any more (protocol v2 clients are
+	// counted in the summary), so the table stays empty.
+	m.clientTable.SetRows(nil)
 }
 
 func (m *model) setFocus() {
@@ -883,6 +1028,10 @@ func focusView(name, body string, focused bool) string {
 }
 
 func (m model) controls() string {
+	if m.editingDBC {
+		return title.Render("DBC dir  ") + m.dbcInput.View() +
+			muted.Render("  Enter apply  Esc cancel")
+	}
 	if m.filtering {
 		return title.Render("Filter CAN ID  ") + m.filterInput.View() +
 			muted.Render("  Enter apply  Esc clear")
@@ -900,12 +1049,12 @@ func (m model) controls() string {
 	}
 	if m.width < 110 {
 		return muted.Render(fmt.Sprintf(
-			"%s · %s  / filter  s sort  ↑/↓ select  Tab focus  q quit",
+			"%s · %s  / filter  s sort  e decode  c DBC dir  Tab focus  q quit",
 			context, filter,
 		))
 	}
 	return muted.Render(fmt.Sprintf(
-		"%s  filter %s  / filter  s sort  ↑/↓ select  PgUp/PgDn page  Tab focus  Ctrl+↑/↓ dashboard  q quit",
+		"%s  filter %s  / filter  s sort  ↑/↓ select  e decode on/off  c DBC dir  PgUp/PgDn page  Tab focus  Ctrl+↑/↓ dashboard  q quit",
 		context, filter,
 	))
 }
@@ -1090,27 +1239,30 @@ func (m model) packetDetails() string {
 }
 
 func (m model) clientSummary() string {
-	lastSend := "Never"
-	if m.data.Clients.LastSendMS > 0 {
-		lastSend = time.UnixMilli(m.data.Clients.LastSendMS).Local().Format("15:04:05")
+	v := m.data.Clients
+	lanState := "off"
+	if v.LANListening {
+		lanState = "listening"
+	}
+	cfState := "off"
+	if v.CFListening {
+		cfState = "listening"
 	}
 	return lipgloss.JoinVertical(lipgloss.Left,
-		title.Render("Clients"),
-		styledRow("Active", fmt.Sprint(m.data.Clients.Active),
-			metricStyle(m.data.Clients.Active > 0, green)),
-		row("Total", fmt.Sprint(m.data.Clients.Total)),
-		styledRow("Sent", formatBytes(m.data.Clients.Bytes),
-			metricStyle(m.data.Clients.Bytes > 0, text)),
-		row("Messages", fmt.Sprint(m.data.Clients.Messages)),
-		styledRow("Max Lag", fmt.Sprint(m.data.Clients.MaxLag),
-			metricStyle(m.data.Clients.MaxLag > 0, lagColor(m.data.Clients.MaxLag))),
-		row("Last Send", lastSend),
-		styledRow("Failures", fmt.Sprintf("%d write  %d accept",
-			m.data.Clients.WriteFailures, m.data.Clients.AcceptFailures),
-			metricStyle(m.data.Clients.WriteFailures+m.data.Clients.AcceptFailures > 0, red)),
+		title.Render("Clients (v2)"),
+		styledRow("LAN", lanState, metricStyle(v.LANListening, green)),
+		styledRow("Cloudflare", cfState, metricStyle(v.CFListening, green)),
+		styledRow("Connected", fmt.Sprint(v.Clients), metricStyle(v.Clients > 0, green)),
+		styledRow("Auth fails", fmt.Sprint(v.AuthFailures), metricStyle(v.AuthFailures > 0, red)),
+		row("Live ring", fmt.Sprintf("%d frames, head %d", v.LiveRingFrames, v.LiveRingHead)),
+		row("Live subs", fmt.Sprint(v.LiveSubscribers)),
+		styledRow("Live gaps", fmt.Sprint(v.LiveGaps), metricStyle(v.LiveGaps > 0, red)),
+		row("Tiles", fmt.Sprintf("%d served, %d stalls", v.TilesServed, v.TileStalls)),
+		styledRow("Video", fmt.Sprintf("%d clients, %d skips", v.VideoClients, v.VideoSkips),
+			metricStyle(v.VideoClients > 0, green)),
 		styledRow("Rate", fmt.Sprintf("%s  %s",
-			rateText(m.clientByteRate/1024, m.prevClientByteRate/1024, "KiB/s"),
-			rateText(m.clientMessageRate, m.prevClientMessageRate, "msg/s")),
+			rateText(m.clientByteRate/1024, m.prevClientByteRate/1024, "video KiB/s"),
+			rateText(m.clientMessageRate, m.prevClientMessageRate, "samples/s")),
 			metricStyle(m.clientByteRate > 0 || m.clientMessageRate > 0, blue)),
 	)
 }
@@ -1189,15 +1341,7 @@ func (m *model) drawRateChart() {
 }
 
 func (m model) selectedClient() (client, bool) {
-	selected := m.clientTable.SelectedRow()
-	if len(selected) == 0 {
-		return client{}, false
-	}
-	for _, client := range m.data.Clients.Clients {
-		if client.ID == selected[0] {
-			return client, true
-		}
-	}
+	// No client list from the server, so there is never a selected client.
 	return client{}, false
 }
 
@@ -1289,6 +1433,7 @@ func (m model) View() tea.View {
 		ingressBody = lipgloss.JoinHorizontal(lipgloss.Top, ingressText, "  ", m.chart.View())
 	}
 	ingress := renderBlock(outerWidth, ingressBody)
+	canPanel := renderBlock(outerWidth, m.canText())
 	clientSummary := m.clientSummary()
 	details := m.clientDetails()
 	sections := []string{
@@ -1334,7 +1479,7 @@ func (m model) View() tea.View {
 		packetArea,
 	)
 	queueStorage := ""
-	fixedHeight := lipgloss.Height(header) + lipgloss.Height(ingress) + lipgloss.Height(clients)
+	fixedHeight := lipgloss.Height(header) + lipgloss.Height(ingress) + lipgloss.Height(canPanel) + lipgloss.Height(clients)
 	if m.queueStorageHorizontal {
 		const queueOuterWidth = 34
 		storageOuterWidth := outerWidth - queueOuterWidth - 1
@@ -1367,7 +1512,7 @@ func (m model) View() tea.View {
 	}
 
 	body := lipgloss.JoinVertical(lipgloss.Left,
-		header, ingress, clients, queueStorage)
+		header, ingress, canPanel, clients, queueStorage)
 	page := m.page
 	page.SetContent(body)
 	view := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, page.View(), m.controls()))
@@ -1375,7 +1520,9 @@ func (m model) View() tea.View {
 	return view
 }
 
-func newModel(decoder *json.Decoder) model {
+// newModel reads metadata with decoder and sends settings changes to commands,
+// both the one observer connection.
+func newModel(decoder *json.Decoder, commands io.Writer) model {
 	chart := tslc.New(40, 9,
 		tslc.WithXYSteps(2, 2),
 		tslc.WithXLabelFormatter(tslc.HourTimeLabelFormatter()),
@@ -1423,8 +1570,15 @@ func newModel(decoder *json.Decoder) model {
 	filterInput.Placeholder = "0x3FF"
 	filterInput.CharLimit = 10
 	filterInput.SetWidth(12)
+	dbcInput := textinput.New()
+	dbcInput.Prompt = ""
+	dbcInput.Placeholder = "dbc/spec/dbc"
+	dbcInput.CharLimit = 260
+	dbcInput.SetWidth(48)
 	m := model{
 		decoder:       decoder,
+		commands:      commands,
+		dbcInput:      dbcInput,
 		chart:         chart,
 		clientChart:   clientChart,
 		queueChart:    queueChart,
@@ -1549,7 +1703,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	m := newModel(json.NewDecoder(conn))
+	m := newModel(json.NewDecoder(conn), conn)
 	if _, err := tea.NewProgram(m).Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

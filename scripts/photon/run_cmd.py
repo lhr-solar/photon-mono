@@ -10,6 +10,8 @@ from pathlib import Path
 
 from photon.common import DIST, ROOT, exe, fail, rel, show_command, state
 
+CLIENT_PORT = 6900
+
 
 def password() -> str:
     secret = os.environ.get("PHOTON_PASSWORD", "").strip()
@@ -52,7 +54,7 @@ def run_logged(program: Path, cwd, args) -> None:
 def server(words, with_ui: bool) -> None:
     pw = password()
     data = data_dir()
-    # A station is the server with the local UI beside it; it has its own bundle.
+    # A station is the server with the web page beside it; it has its own bundle.
     bundle = "station" if with_ui else "server"
     folder = DIST / bundle
     program = in_bundle(bundle, exe("photon-server"))
@@ -65,12 +67,14 @@ def server(words, with_ui: bool) -> None:
     args = ["-data-dir", data, "-password", pw]
     if ingress:
         args += ["-ingress", ingress]
-    if not with_ui:
-        args += ["-ui", "off"]
+    if with_ui:
+        args += ["-web-dir", folder / "ui"]
     args += words
     if not state.dry_run:
         data.mkdir(parents=True, exist_ok=True)
-    print("ingest " + (ingress or "6100") + "  password " + pw + "  data " + str(data))
+    print("ingest " + (ingress or "6100") + "  clients " + str(CLIENT_PORT) + "  password " + pw + "  data " + str(data))
+    if with_ui:
+        print("page http://127.0.0.1:%d/photon.html" % CLIENT_PORT)
     if program is None:
         if state.dry_run:
             show_command("run", [folder / exe("photon-server")] + args, folder)
@@ -79,98 +83,39 @@ def server(words, with_ui: bool) -> None:
     run_logged(program, folder, args)
 
 
-def start_ui(source: str, words, ui=None, daq=None, video=None, video_udp=None, log_path=None) -> None:
-    folder = DIST / "client"
-    backend = in_bundle("client", exe("photon-backend"))
-    if backend is None:
-        if not state.dry_run:
-            fail(rel(folder) + " is not built. Run: photon build client")
-        backend = folder / exe("photon-backend")
-    pw = password()
-    args = ["--no-live-tail", "--source", source, "--ws-port", "8765", "--password", pw,
-            "--assets-dir", folder / "assets"]
-    if source == "daq_tcp":
-        args += ["--daq-host", daq[0], "--daq-port", daq[1], "--video-host", video[0], "--video-port", video[1],
-                 "--video-udp-port", video_udp[1], "--video-udp-host", video_udp[0]]
-    elif source == "log_replay":
-        args += ["--log-path", log_path]
-    args += words
-
-    native = in_bundle("client", exe("photon-ui"))
-    page = in_bundle("client", "ui", "photon.html")
-    if ui == "desktop":
-        if native is None and not state.dry_run:
-            fail(rel(folder) + " has no " + exe("photon-ui") + ". Run: photon build client --ui desktop")
-        page = None
-    elif ui == "web":
-        if page is None and not state.dry_run:
-            fail(rel(folder) + " has no page. Run: photon build client --ui web")
-        native = None
-    print("password " + pw)
-    if source == "daq_tcp":
-        print("daq %s:%s  video %s:%s  udp %s:%s" % (daq + video + video_udp))
-    page_server = [sys.executable, "-m", "http.server", "8080", "--bind", "127.0.0.1", "--directory"]
-    if state.dry_run:
-        show_command("backend", [backend] + args)
-        if ui == "desktop" or (native and ui != "web"):
-            show_command("ui", [folder / exe("photon-ui")])
-        elif page or ui == "web":
-            show_command("page", page_server + [folder / "ui"])
-        else:
-            print("ui: not built (run photon build client, or photon build client --ui web for the page)")
-        return
-
-    children = []
-    if native:
-        children.append(subprocess.Popen([str(native)], cwd=native.parent))
-        print("ui " + str(native))
-    elif page:
-        children.append(subprocess.Popen(page_server + [str(page.parent)], stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.DEVNULL))
-        print("page http://127.0.0.1:8080/photon.html")
-    else:
-        print("ui binary and photon.html were not built; the daemon will still listen on ws://127.0.0.1:8765")
-    try:
-        # From the caller's folder, so relative paths in passed-through flags mean what they say.
-        run_logged(backend, None, args)
-    finally:
-        for child in children:
-            if child.poll() is None:
-                child.terminate()
-
-
 def client(words) -> None:
-    """photon client [FROM] [--ui desktop|web] [backend flags]. FROM is read the way a person
-    would say it: nothing, oracle, pcan, a log on disk, or a host."""
-    ui = None
-    rest = []
-    i = 0
-    while i < len(words):
-        if words[i].lower() in ("--ui", "-ui"):
-            if i + 1 >= len(words) or words[i + 1].lower() not in ("desktop", "web"):
-                fail("--ui is desktop or web", 2)
-            ui = words[i + 1].lower()
-            i += 2
-            continue
-        rest.append(words[i])
-        i += 1
+    """photon client [FROM] [--ui desktop] [ui flags]. FROM is a photon-server: nothing for this
+    machine, or HOST[:PORT] (the port defaults to 6900). The UI connects to its /v2 socket."""
+    rest = list(words)
+    if any(w.lower() in ("--ui", "-ui") for w in rest):
+        i = next(i for i, w in enumerate(rest) if w.lower() in ("--ui", "-ui"))
+        if i + 1 >= len(rest) or rest[i + 1].lower() != "desktop":
+            fail("photon client runs the desktop UI; the web page is served by the server (photon station)", 2)
+        del rest[i:i + 2]
     source = rest.pop(0) if rest and not rest[0].startswith("-") else None
     key = (source or "").lower()
     if key == "":
+        host, port = "127.0.0.1", CLIENT_PORT
         print("from this machine")
-        start_ui("daq_tcp", rest, ui, ("127.0.0.1", 6500), ("127.0.0.1", 6700), ("127.0.0.1", 6800))
     elif key == "oracle":
-        print("from the Oracle pipe")
-        start_ui("daq_tcp", rest, ui, ("150.136.85.207", 6110), ("150.136.85.207", 6700), ("10.66.0.1", 6800))
-    elif key == "pcan":
-        print("from a USB PCAN")
-        start_ui("pcan", rest, ui)
-    elif Path(source).exists():
-        print("replaying " + source)
-        start_ui("log_replay", rest, ui, log_path=Path(source).resolve())
-    elif re.search(r"[\\/]", source) or re.search(r"\.(log|zip)$", key):
-        fail("no log or folder at " + source, 2)
+        fail("photon client oracle is retired: the Oracle relay box is gone; the car connects to photon-server", 2)
+    elif key == "pcan" or Path(source).exists() or re.search(r"[\\/]", source) or re.search(r"\.(log|zip)$", key):
+        fail("photon client " + source + " is retired with photon-backend; use a server (photon client HOST)", 2)
     else:
-        host, port = split_host_port(source, 6500)
+        host, port = split_host_port(source, CLIENT_PORT)
         print("from %s:%d" % (host, port))
-        start_ui("daq_tcp", rest, ui, (host, port), (host, 6700), (host, 6800))
+    start_ui("ws://%s:%d/v2" % (host, port), rest)
+
+
+def start_ui(ws_url: str, words) -> None:
+    folder = DIST / "client"
+    native = in_bundle("client", exe("photon-ui"))
+    pw = password()
+    if native is None:
+        if not state.dry_run:
+            fail(rel(folder) + " has no " + exe("photon-ui") + ". Run: photon build client")
+        native = folder / exe("photon-ui")
+    args = ["--ws", ws_url, "--password", pw] + list(words)
+    print("password " + pw)
+    print("ui " + str(native) + " -> " + ws_url)
+    run_logged(native, native.parent, args)

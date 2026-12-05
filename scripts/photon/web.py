@@ -113,6 +113,20 @@ def _write(path: Path, text: str) -> None:
     path.write_bytes(text.encode("utf-8"))
 
 
+# A cache token as a page carries it: one of OLD_TOKENS, maybe with a wasm hash.
+_TOKEN = "(?:" + "|".join(sorted(OLD_TOKENS, key=len, reverse=True)) + ")(?:-[0-9a-f]{10})?"
+
+
+def stamp_html(text: str, version: str) -> str:
+    """Puts version in the page: the placeholder, the photon.js script tag, and any
+    ?v= an earlier build left. Stamping a page twice gives the same page."""
+    text = text.replace("__PHOTON_ASSET_V__", version)
+    # src=photon.js, quoted or not, with or without a token (or a token stamped twice).
+    text = re.sub(r"""src=(["']?)photon\.js(?:\?v=[^"'\s>]*)?""",
+                  lambda m: "src=" + m.group(1) + "photon.js?v=" + version, text)
+    return re.sub(r"\?v=" + _TOKEN + r"(?:\?v=" + _TOKEN + r")*", "?v=" + version, text)
+
+
 def stamp_cache_token(tree: Path) -> str:
     """One cache token for html+js+wasm+data, so a partial deploy cannot mix glue
     (LinkError: import "a" "a" is not a callable). Returns the token."""
@@ -122,15 +136,7 @@ def stamp_cache_token(tree: Path) -> str:
         version = "20260905ab-" + hashlib.sha256(wasm.read_bytes()).hexdigest()[:10]
     if html.exists():
         text = _read(html)
-        text = text.replace("__PHOTON_ASSET_V__", version)
-        text = text.replace("src=photon.js", "src=photon.js?v=" + version)
-        text = text.replace('src="photon.js"', 'src="photon.js?v=' + version + '"')
-        for old in OLD_TOKENS:
-            # Skip prefixes of the current token (20260905a inside 20260905ab-...).
-            if version.startswith(old):
-                continue
-            text = text.replace("?v=" + old, "?v=" + version)
-        _write(html, text)
+        _write(html, stamp_html(text, version))
     if js.exists():
         text = _read(js)
         old = "var args=readEmAsmArgs(sigPtr,argbuf);return ASM_CONSTS[emAsmAddr](...args)}"

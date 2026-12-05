@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 )
@@ -414,16 +415,6 @@ func (b *vptBuilder) flushAll() error {
 	return b.flush()
 }
 
-func nextKeyframe(rows []GopRow, idx int, streamID uint8) int {
-	_, hi := streamBounds(rows, streamID)
-	for j := idx + 1; j < hi; j++ {
-		if !rows[j].IsContinuation() {
-			return j
-		}
-	}
-	return -1
-}
-
 func lastKeyframe(rows []GopRow, streamID uint8) int {
 	lo, hi := streamBounds(rows, streamID)
 	now := videoNowMS()
@@ -503,4 +494,124 @@ func coverageOf(rows []GopRow, streamID uint8, fromMs, toMs uint64) []SegmentCov
 		out = append(out, SegmentCoverage{SegmentID: r.SegmentID, StartMs: r.StartMs, EndMs: r.EndMs})
 	}
 	return out
+}
+
+// rebuildVptLocked regenerates the rows of the active segment from its .idx
+// records. The rows of sealed segments are kept as they are.
+//
+// The table is derived state, so this is both the recovery path and the
+// self-heal for a truncated or deleted video.vpt.
+func (s *VideoStore) rebuildVptLocked() {
+	path := s.vpt.path
+	offset := s.vpt.clockOffset
+	prov := s.vpt.clockProv
+	sealed := s.vpt.rows[:s.activeRows]
+	s.vpt.reset(path)
+	s.vpt.rows = sealed
+	s.vpt.clockOffset = offset
+	s.vpt.clockProv = prov
+	s.vpt.persisted = 0
+	if s.active != nil {
+		records, err := s.readRecordsLocked(s.active)
+		if err != nil {
+			fmt.Printf("[photon-server] video index: cannot read segment %d: %v\n", s.active.id, err)
+		}
+		for _, r := range records {
+			s.vpt.add(videoDefaultStreamID, uint32(s.active.id), r.TimestampMs, r.Offset, r.Size, r.Flags, r.NALType)
+		}
+	}
+	// Truncate the file so stale rows behind the rebuilt set cannot survive.
+	if path != "" {
+		if err := os.Truncate(path, 0); err != nil && !os.IsNotExist(err) {
+			// Non-fatal: flush() rewrites the header and truncates to the new
+			// length anyway. Reported so a broken table is not silent.
+			fmt.Printf("[photon-server] video.vpt truncate failed: %v\n", err)
+		}
+	}
+}
+
+// backfillClockLocked re-derives wall clock for NALs already stored with
+// receive time, now that an RTCP mapping exists.
+//
+// Bounded to the active segment: an RTCP sender report arrives within seconds
+// of the stream starting, so the receive-stamped head of a recording is short.
+// Without this, the first segment of every recording carries unknown skew even
+// though the information needed to fix it was recorded alongside it.
+func (s *VideoStore) backfillClockLocked() error {
+	s.backfilled = true
+	if s.clock == nil || s.active == nil {
+		return nil
+	}
+	records, err := s.readRecordsLocked(s.active)
+	if err != nil {
+		return err
+	}
+	changed := 0
+	for i := range records {
+		r := &records[i]
+		if r.ClockProv != clockProvReceive || r.RTPTimestamp == 0 {
+			continue
+		}
+		mapped, prov := s.clock.WallMs(r.RTPTimestamp, r.ReceiveMs)
+		if prov != clockProvRTCP {
+			continue
+		}
+		r.TimestampMs = mapped
+		r.ClockProv = prov
+		changed++
+	}
+	if changed == 0 {
+		return nil
+	}
+	// Rewrite the segment's records so the correction survives a restart.
+	if err := s.writeActiveRecordsLocked(records); err != nil {
+		return err
+	}
+	first := s.active.firstSeq
+	for k := s.active.kfFrom; k < len(s.keyframes); k++ {
+		s.keyframes[k].timestampMs = records[s.keyframes[k].seq-first].TimestampMs
+	}
+	s.rebuildVptLocked()
+	fmt.Printf("[photon-server] video clock backfill: %d NALs in segment %d re-stamped from RTP\n",
+		changed, s.active.id)
+	return nil
+}
+
+// writeActiveRecordsLocked rewrites every record of the active segment's .idx,
+// and moves the segment's time bounds with the timestamps.
+func (s *VideoStore) writeActiveRecordsLocked(records []videoNALRecord) error {
+	if s.active == nil || s.active.idxFile == nil {
+		return nil
+	}
+	buf := make([]byte, len(records)*videoNALRecordSizeV2)
+	for i, rec := range records {
+		encodeNALRecord(buf[i*videoNALRecordSizeV2:(i+1)*videoNALRecordSizeV2], rec)
+	}
+	if _, err := s.active.idxFile.WriteAt(buf, int64(s.active.idxHead)); err != nil {
+		return err
+	}
+	if _, err := s.active.idxFile.Seek(0, io.SeekEnd); err != nil {
+		return err
+	}
+	if len(records) > 0 {
+		s.active.startMs = records[0].TimestampMs
+		s.active.endMs = records[0].TimestampMs
+		for _, rec := range records {
+			if rec.TimestampMs < s.active.startMs {
+				s.active.startMs = rec.TimestampMs
+			}
+			if rec.TimestampMs > s.active.endMs {
+				s.active.endMs = rec.TimestampMs
+			}
+		}
+		s.lastNALMS = s.active.endMs
+	}
+	return nil
+}
+
+// PointerRows exposes the table for tests and diagnostics.
+func (s *VideoStore) PointerRows() []GopRow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.vpt.snapshot()
 }

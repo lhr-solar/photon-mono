@@ -25,7 +25,9 @@ NativePageOptions gNative{};
 }  // namespace
 
 #ifndef __EMSCRIPTEN__
-const NativePageOptions& nativePageOptions() { return gNative; }
+const NativePageOptions& nativePageOptions() {
+    return gNative;
+}
 #endif
 
 namespace {
@@ -97,7 +99,7 @@ void configureNativePage(NativePageOptions opt) {
     (void)opt;
 #else
     if (opt.liveUrl.empty()) {
-        opt.liveUrl = "ws://127.0.0.1:8765";
+        opt.liveUrl = "ws://127.0.0.1:6900/v2";
     }
     gNative = std::move(opt);
 #endif
@@ -111,19 +113,15 @@ std::string nativeScreenParam() {
 #endif
 }
 
-std::filesystem::path nativeStorePath(const char* key) { return keyFile(key); }
+std::filesystem::path nativeStorePath(const char* key) {
+    return keyFile(key);
+}
 
-std::string nativeWsBasicB64() {
+std::string nativePassword() {
 #ifdef __EMSCRIPTEN__
     return {};
 #else
-    if (gNative.basicPassword.empty()) {
-        return {};
-    }
-    const std::string raw = gNative.basicUser.empty() ? ("photon:" + gNative.basicPassword)
-                                                      : (gNative.basicUser + ":" + gNative.basicPassword);
-    return crypto::base64Encode(std::span<const std::uint8_t>(
-        reinterpret_cast<const std::uint8_t*>(raw.data()), raw.size()));
+    return gNative.password;
 #endif
 }
 
@@ -174,15 +172,19 @@ void photon_download_text(const char* name, const char* text) {
     out.write(text, static_cast<std::streamsize>(std::strlen(text)));
 }
 
-void photon_download_png(const char* /*name*/, int /*w*/, int /*h*/, const unsigned char* /*rgba*/) {}
+void photon_download_png(const char* /*name*/, int /*w*/, int /*h*/, const unsigned char* /*rgba*/) {
+}
 
-void photon_pick_json() {}
+void photon_pick_json() {
+}
 
-void photon_pick_analysis_json() {}
+char* photon_theme_get() {
+    return photon_ls_get("photon-next.theme");
+}
 
-char* photon_theme_get() { return photon_ls_get("photon-next.theme"); }
-
-void photon_theme_set(const char* name) { photon_ls_set("photon-next.theme", name); }
+void photon_theme_set(const char* name) {
+    photon_ls_set("photon-next.theme", name);
+}
 
 void photon_copy_screen_param(char* buf, int n) {
     if (buf == nullptr || n <= 0) {

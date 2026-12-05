@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -26,21 +27,17 @@
 #include <vector>
 
 #ifdef __EMSCRIPTEN__
+// Starts a download of url in the page (the server sends it as an attachment).
 EM_JS(void, photon_open_url, (const char* url), {
     var href = UTF8ToString(url);
     var a = document.createElement("a");
     a.href = href;
     a.download = "";
     a.rel = "noopener";
-    a.target = "_blank";
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
 });
-#else
-void photon_open_url(const char* url) {
-    (void)url;
-}
 #endif
 
 namespace photon::ui {
@@ -48,10 +45,7 @@ namespace {
 
 constexpr float kOpenW = 300.0f;
 constexpr float kTabW = 28.0f;
-
-bool pathMentions(const std::string& path, const std::string& token) {
-    return !token.empty() && path.find(token) != std::string::npos;
-}
+constexpr std::size_t kLogLinesShown = 200;
 
 bool parseYmd(const std::string& date, int* year, int* month, int* day) {
     if (date.size() < 10) {
@@ -161,6 +155,38 @@ std::uint64_t setTimelinePart(std::uint64_t ms, int level, int value) {
     return static_cast<std::uint64_t>(out) * 1000ull + (ms % 1000);
 }
 
+std::uint64_t wallNowMs() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::system_clock::now().time_since_epoch())
+                                          .count());
+}
+
+// A run's span in Unix ms. A live run (or one with no end yet) ends now.
+std::uint64_t runStartMs(const ctrl2::Run& run) {
+    return run.startMs > 0 ? static_cast<std::uint64_t>(run.startMs) : 0;
+}
+
+std::uint64_t runEndMs(const ctrl2::Run& run) {
+    if (run.live || run.endMs <= 0 || run.endMs < run.startMs) {
+        return wallNowMs();
+    }
+    return static_cast<std::uint64_t>(run.endMs);
+}
+
+bool runOnDate(const ctrl2::Run& run, const std::string& ymd) {
+    const auto start = runStartMs(run);
+    return start != 0 && unixMsLooksLikeWall(start) && sessionOverlapsLocalYmd(start, runEndMs(run), ymd);
+}
+
+const ctrl2::Run* liveRun(const ClientArena& arena) {
+    for (const auto& run : arena.runs) {
+        if (run.live) {
+            return &run;
+        }
+    }
+    return nullptr;
+}
+
 struct TimelineNav {
     int value = 0;
     bool changed = false;
@@ -219,12 +245,7 @@ TimelineNav drawTimelineNavigator(int level, int value, int lo, int hi, ImVec2 s
     if (active && (dragging & bit) != 0 && railMax > railMin) {
         const float n = std::clamp((mouseX - railMin) / (railMax - railMin), 0.0f, 1.0f);
         result.value = lo + static_cast<int>(std::round(n * static_cast<float>(span)));
-        if (result.value < lo) {
-            result.value = lo;
-        }
-        if (result.value > hi) {
-            result.value = hi;
-        }
+        result.value = std::clamp(result.value, lo, hi);
         result.changed = true;
     }
     if (ImGui::IsItemDeactivated()) {
@@ -287,53 +308,6 @@ TimelineNav drawTimelineNavigator(int level, int value, int lo, int hi, ImVec2 s
     return result;
 }
 
-const ctrl::Message::DriveDay* findDay(const ClientArena& arena, const std::string& date) {
-    for (const auto& day : arena.driveDays) {
-        if (day.date == date) {
-            return &day;
-        }
-    }
-    return nullptr;
-}
-
-std::string ymdFromMs(std::uint64_t ms) { return localYmdFromUnixMs(ms); }
-
-std::string currentDate(const ClientArena& arena) {
-    for (const auto& day : arena.driveDays) {
-        if (arena.source == ctrl::SourceKind::LogReplay && pathMentions(arena.sourcePath, day.date)) {
-            return day.date;
-        }
-    }
-    if (!arena.driveDays.empty()) {
-        return arena.driveDays.back().date;
-    }
-    return {};
-}
-
-std::string latestCatalogDate(const Client& client) {
-    std::string best;
-    std::uint64_t bestMs = 0;
-    for (const auto& row : client.historyCatalog()) {
-        if (row.minMs >= bestMs && row.maxMs > row.minMs) {
-            bestMs = row.minMs;
-            best = ymdFromMs(row.minMs);
-        }
-    }
-    return best;
-}
-
-bool catalogHasDate(const Client& client, const std::string& ymd) {
-    if (ymd.empty()) {
-        return false;
-    }
-    for (const auto& row : client.historyCatalog()) {
-        if (row.maxMs > row.minMs && sessionOverlapsLocalYmd(row.minMs, row.maxMs, ymd)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 void drawSectionLabel(const char* text) {
     theme::pushSmallFont();
     ImGui::TextColored(theme::mutedFg(), "%s", text);
@@ -389,71 +363,68 @@ bool filterMatch(const std::string& hay, const char* needle) {
     return false;
 }
 
-const char* rateLabel(int level) {
-    if (level == 0) {
+const char* rateLabel(int rate) {
+    if (rate == 0) {
         return "Raw";
     }
-    if (level == 1) {
+    if (rate == 1) {
         return "10 Hz";
     }
     return "1 Hz";
 }
 
+// The tile level the server exports a rate at: 0 raw, else the level whose
+// bucket is 100 ms (10 Hz) or 1 s (1 Hz), from hello_ack's levels.
+int exportLevel(const ClientArena& arena, int rate) {
+    if (rate == 0) {
+        return 0;
+    }
+    const std::int64_t bucket = rate == 1 ? 100 : 1000;
+    const auto& levels = arena.server.levels;
+    for (std::size_t i = 0; i < levels.size(); ++i) {
+        if (levels[i] == bucket) {
+            return static_cast<int>(i);
+        }
+    }
+    return rate == 1 ? 2 : 3;  // the server's levels: 0, 10, 100, 1000, ...
+}
+
 std::string formatBytes(double bytes) {
-    if (bytes >= 1024.0 * 1024.0 * 1024.0) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
-        return buf;
-    }
-    if (bytes >= 1024.0 * 1024.0) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.0f MB", bytes / (1024.0 * 1024.0));
-        return buf;
-    }
-    if (bytes >= 1024.0) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "%.0f KB", bytes / 1024.0);
-        return buf;
-    }
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.0f B", bytes);
+    if (bytes >= 1024.0 * 1024.0 * 1024.0) {
+        std::snprintf(buf, sizeof(buf), "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+    } else if (bytes >= 1024.0 * 1024.0) {
+        std::snprintf(buf, sizeof(buf), "%.0f MB", bytes / (1024.0 * 1024.0));
+    } else if (bytes >= 1024.0) {
+        std::snprintf(buf, sizeof(buf), "%.0f KB", bytes / 1024.0);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%.0f B", bytes);
+    }
     return buf;
 }
 
 }  // namespace
 
 void LogDrawer::ensureCalendar(const UiContext& ui) {
-    // Drive-day logs are the archive. A two-minute catalog row must not
-    // hide them by opening the calendar on today.
-    if (!catalogDateApplied_) {
-        std::string latestDay;
-        for (const auto& day : ui.arena.driveDays) {
-            if (isReplayLogDate(day.date) && day.date > latestDay) {
-                latestDay = day.date;
+    // Open on the newest run's day once the runs list arrives (runs come newest first).
+    if (!runsDateApplied_ && !ui.arena.runs.empty()) {
+        for (const auto& run : ui.arena.runs) {
+            const auto start = runStartMs(run);
+            if (start != 0 && unixMsLooksLikeWall(start)) {
+                selectedDate_ = localYmdFromUnixMs(start);
+                break;
             }
         }
-        if (!latestDay.empty()) {
-            selectedDate_ = latestDay;
-            catalogDateApplied_ = true;
-            calReady_ = false;
-        } else if (ui.client.haveHistoryCatalog()) {
-            const auto latest = latestCatalogDate(ui.client);
-            if (!latest.empty()) {
-                selectedDate_ = latest;
-            }
-            catalogDateApplied_ = true;
-            calReady_ = false;
-        }
+        runsDateApplied_ = true;
+        calReady_ = false;
     }
     if (selectedDate_.empty()) {
-        selectedDate_ = currentDate(ui.arena);
+        selectedDate_ = localYmdFromUnixMs(wallNowMs());
     }
     if (!calReady_) {
         int y = 2026;
         int m = 7;
-        if (!parseYmd(selectedDate_, &y, &m, nullptr) && !ui.arena.driveDays.empty()) {
-            parseYmd(ui.arena.driveDays.back().date, &y, &m, nullptr);
-        }
+        parseYmd(selectedDate_, &y, &m, nullptr);
         calYear_ = y;
         calMonth_ = m;
         calReady_ = true;
@@ -472,19 +443,19 @@ void LogDrawer::drawTab(UiContext& ui, ImVec2 size) {
     if (ImGui::InvisibleButton("##logs-tab", ImVec2(tabW_, size.y))) {
         open_ = !open_;
         if (open_ && ui.client.helloOk()) {
-            ui.client.requestCatalogList();
+            ui.client.requestRuns();
         }
     }
     const bool hovered = ImGui::IsItemHovered();
     if (hovered) {
         draw->AddRectFilled(p0, p1, theme::u32(theme::withAlpha(theme::foreground(), 0.06f)));
+        ImGui::SetTooltip(open_ ? "Hide the logs" : "Timeline, calendar and runs");
     }
 
-    const char* label = "LOGS";
     theme::pushSmallFont();
     float y = p0.y + 16.0f;
-    for (const char* c = label; *c != '\0'; ++c) {
-        char ch[2] = {*c, 0};
+    for (const char* c = "LOGS"; *c != '\0'; ++c) {
+        const char ch[2] = {*c, 0};
         const ImVec2 sz = ImGui::CalcTextSize(ch);
         draw->AddText(ImVec2(p0.x + (tabW_ - sz.x) * 0.5f, y),
                       theme::u32(open_ || hovered ? theme::foreground() : theme::mutedFg()), ch);
@@ -493,38 +464,27 @@ void LogDrawer::drawTab(UiContext& ui, ImVec2 size) {
     theme::popSmallFont();
     const char* chevron = open_ ? "<" : ">";
     const ImVec2 csz = ImGui::CalcTextSize(chevron);
-    draw->AddText(ImVec2(p0.x + (tabW_ - csz.x) * 0.5f, p1.y - 22.0f), theme::u32(theme::mutedFg()),
-                  chevron);
+    draw->AddText(ImVec2(p0.x + (tabW_ - csz.x) * 0.5f, p1.y - 22.0f), theme::u32(theme::mutedFg()), chevron);
 }
 
-void LogDrawer::sendScrub(UiContext& ui, std::uint64_t cursorMs, bool force) {
-    if (ui.arena.timeline().minTimeMs != 0 && cursorMs < ui.arena.timeline().minTimeMs) {
-        cursorMs = ui.arena.timeline().minTimeMs;
+// Moves the playhead to cursorMs. On Live this pins the live run first: scrubbing
+// back into it is replay of what the run has so far.
+void LogDrawer::scrubTo(UiContext& ui, std::uint64_t cursorMs) {
+    if (!ui.arena.catalogPinned()) {
+        const ctrl2::Run* live = liveRun(ui.arena);
+        if (live == nullptr) {
+            return;
+        }
+        ui.arena.pinRun(*live);
     }
-    if (ui.arena.timeline().maxTimeMs != 0 && cursorMs > ui.arena.timeline().maxTimeMs) {
-        cursorMs = ui.arena.timeline().maxTimeMs;
-    }
-    localCursorMs_ = cursorMs;
-    ui.arena.setPreviewCursor(cursorMs, true);
-    const double now = ImGui::GetTime();
-    if (!force && now - lastTlSendS_ < 0.2) {
-        return;
-    }
-    lastTlSendS_ = now;
-    // Drag used to preview-only (no locate). Jumping the rail then sat on
-    // Buffering / the previous GOP until mouse-up, and a missed commit never
-    // opened the new time at all.
-    ui.client.sendTimeline(ctrl::TimelineMode::Pause, cursorMs);
+    ui.arena.applyPinnedTimeline(proto::TimelineMode::Pause, cursorMs);
+    localCursorMs_ = ui.arena.timeline().cursorMs;
 }
 
 void LogDrawer::drawTimeline(UiContext& ui) {
     const auto& tl = ui.arena.timeline();
     if (!draggingTl_ && tl.cursorMs != 0) {
         localCursorMs_ = tl.cursorMs;
-        if (localCursorMs_ != 0 &&
-            (tl.cursorMs >= localCursorMs_ ? tl.cursorMs - localCursorMs_ : localCursorMs_ - tl.cursorMs) < 80) {
-            ui.arena.setPreviewCursor(0, false);
-        }
     }
     if (localCursorMs_ == 0) {
         localCursorMs_ = ui.arena.displayCursorMs();
@@ -533,28 +493,28 @@ void LogDrawer::drawTimeline(UiContext& ui) {
     drawSectionLabel("Timeline");
     char clock[40];
     formatClock(localCursorMs_, clock, sizeof(clock));
-    const char* mode = "----";
-    switch (static_cast<proto::TimelineMode>(tl.mode)) {
+    const auto mode = static_cast<proto::TimelineMode>(tl.mode);
+    const char* modeText = "----";
+    switch (mode) {
         case proto::TimelineMode::Pause:
-            mode = "PAUSE";
+            modeText = "PAUSE";
             break;
         case proto::TimelineMode::Play:
-            mode = "PLAY";
+            modeText = "PLAY";
             break;
         case proto::TimelineMode::Live:
-            mode = "LIVE";
+            modeText = "LIVE";
             break;
         case proto::TimelineMode::Buffering:
-            mode = "BUFFERING";
+            modeText = "BUFFERING";
             break;
         default:
             break;
     }
     ImGui::TextUnformatted(clock);
     ImGui::SameLine();
-    ImGui::TextColored(tl.mode == static_cast<std::uint8_t>(proto::TimelineMode::Buffering) ? theme::warning()
-                                                                                           : theme::mutedFg(),
-                       "%s", mode);
+    ImGui::TextColored(mode == proto::TimelineMode::Buffering ? theme::warning() : theme::mutedFg(), "%s",
+                       modeText);
 
     const auto sec = static_cast<std::time_t>(localCursorMs_ / 1000);
     std::tm cursorDate{};
@@ -563,18 +523,17 @@ void LogDrawer::drawTimeline(UiContext& ui) {
 #else
     localtime_r(&sec, &cursorDate);
 #endif
-    const bool recorded = tl.maxTimeMs > tl.minTimeMs &&
-                          static_cast<proto::TimelineMode>(tl.mode) != proto::TimelineMode::Live;
+    // A pinned run scrubs within its span, down to the second; Live offers the whole day.
+    const bool recorded = ui.arena.catalogPinned() && tl.maxTimeMs > tl.minTimeMs;
     if (recorded) {
         tlLevel_ = 2;
-    } else if (static_cast<proto::TimelineMode>(tl.mode) == proto::TimelineMode::Live && !draggingTl_) {
-        tlLevel_ = 0;
+    } else if (mode == proto::TimelineMode::Live && !draggingTl_) {
+        tlLevel_ = std::min(tlLevel_, 2);
     }
     const TimelinePartRange hours =
         recorded ? timelineHourRange(tl.minTimeMs, tl.maxTimeMs) : TimelinePartRange{0, 23};
     const TimelinePartRange minutes =
-        recorded ? timelineMinuteRange(tl.minTimeMs, tl.maxTimeMs, cursorDate.tm_hour)
-                 : TimelinePartRange{0, 59};
+        recorded ? timelineMinuteRange(tl.minTimeMs, tl.maxTimeMs, cursorDate.tm_hour) : TimelinePartRange{0, 59};
     const TimelinePartRange seconds =
         recorded ? timelineSecondRange(tl.minTimeMs, tl.maxTimeMs, cursorDate.tm_hour, cursorDate.tm_min)
                  : TimelinePartRange{0, 59};
@@ -589,12 +548,20 @@ void LogDrawer::drawTimeline(UiContext& ui) {
         if (nav.changed) {
             draggingTl_ = true;
             tlLevel_ = recorded ? 2 : level;
-            sendScrub(ui, setTimelinePart(localCursorMs_, level, nav.value), false);
+            localCursorMs_ = setTimelinePart(localCursorMs_, level, nav.value);
+            if (ui.arena.catalogPinned()) {
+                ui.arena.applyPinnedTimeline(proto::TimelineMode::Pause, localCursorMs_);
+                localCursorMs_ = ui.arena.timeline().cursorMs;
+            } else {
+                // Live: preview while dragging; the run is pinned on release.
+                ui.arena.setPreviewCursor(localCursorMs_, true);
+            }
             formatClock(localCursorMs_, clock, sizeof(clock));
         }
         if (nav.committed) {
             draggingTl_ = false;
-            sendScrub(ui, localCursorMs_, true);
+            ui.arena.setPreviewCursor(0, false);
+            scrubTo(ui, localCursorMs_);
             tlLevel_ = recorded ? 2 : std::min(level + 1, 2);
         }
     };
@@ -602,8 +569,8 @@ void LogDrawer::drawTimeline(UiContext& ui) {
     const float barH = 28.0f;
     const float barW = ImGui::GetContentRegionAvail().x;
     ImGui::PushID("tl-hour");
-    applyNav(0, drawTimelineNavigator(0, cursorDate.tm_hour, hours.lo, hours.hi, ImVec2(barW, barH),
-                                      tlDragging_, clock, !recorded));
+    applyNav(0, drawTimelineNavigator(0, cursorDate.tm_hour, hours.lo, hours.hi, ImVec2(barW, barH), tlDragging_,
+                                      clock, !recorded));
     ImGui::PopID();
     if (tlLevel_ >= 1) {
         ImGui::PushID("tl-min");
@@ -621,22 +588,29 @@ void LogDrawer::drawTimeline(UiContext& ui) {
     const float btnW = (ImGui::GetContentRegionAvail().x - theme::kGridGap * 2.0f) / 3.0f;
     if (ImGui::Button("Live", ImVec2(btnW, 0.0f))) {
         draggingTl_ = false;
+        tlLevel_ = 0;
         ui.arena.setPreviewCursor(0, false);
-        ui.client.goLive();
+        ui.arena.unpinRun();
     }
     ImGui::SameLine(0.0f, theme::kGridGap);
     if (ImGui::Button("Play", ImVec2(btnW, 0.0f))) {
         draggingTl_ = false;
         std::uint64_t t = ui.arena.displayCursorMs();
+        if (!ui.arena.catalogPinned()) {
+            const ctrl2::Run* live = liveRun(ui.arena);
+            if (live != nullptr) {
+                ui.arena.pinRun(*live);
+            }
+        }
         if (t == 0) {
             t = ui.arena.timeline().minTimeMs;
         }
-        ui.client.sendTimeline(ctrl::TimelineMode::Play, t);
+        ui.arena.applyPinnedTimeline(proto::TimelineMode::Play, t);
     }
     ImGui::SameLine(0.0f, theme::kGridGap);
     if (ImGui::Button("Pause", ImVec2(btnW, 0.0f))) {
         draggingTl_ = false;
-        ui.client.sendTimeline(ctrl::TimelineMode::Pause, ui.arena.displayCursorMs());
+        scrubTo(ui, ui.arena.displayCursorMs());
     }
 }
 
@@ -686,8 +660,7 @@ void LogDrawer::drawCalendar(UiContext& ui) {
 
     const int dim = daysInMonth(calYear_, calMonth_);
     const int wd = firstWeekday(calYear_, calMonth_);
-    const int cells = wd + dim;
-    const int weeks = (cells + 6) / 7;
+    const int weeks = (wd + dim + 6) / 7;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 4.0f));
     int day = 1;
     for (int row = 0; row < weeks; ++row) {
@@ -702,15 +675,22 @@ void LogDrawer::drawCalendar(UiContext& ui) {
             }
             char ymd[16];
             std::snprintf(ymd, sizeof(ymd), "%04d-%02d-%02d", calYear_, calMonth_, day);
-            const bool hasLog = (findDay(ui.arena, ymd) != nullptr && isReplayLogDate(ymd)) ||
-                                catalogHasDate(ui.client, ymd);
-            const bool selected = selectedDate_ == ymd;
-            char label[12];
+            const std::string date = ymd;
+            // The day's runs, oldest first: a click on a day with runs plays its first run.
+            const ctrl2::Run* first = nullptr;
+            for (const auto& run : ui.arena.runs) {
+                if (runOnDate(run, date) && (first == nullptr || runStartMs(run) < runStartMs(*first))) {
+                    first = &run;
+                }
+            }
+            const bool hasRuns = first != nullptr;
+            const bool selected = selectedDate_ == date;
+            char label[16];
             std::snprintf(label, sizeof(label), "%d##cal%d", day, day);
             if (selected) {
                 ImGui::PushStyleColor(ImGuiCol_Button, theme::withAlpha(theme::active(), 0.85f));
                 ImGui::PushStyleColor(ImGuiCol_Text, theme::foreground());
-            } else if (hasLog) {
+            } else if (hasRuns) {
                 ImGui::PushStyleColor(ImGuiCol_Button, theme::withAlpha(theme::primary(), 0.28f));
                 ImGui::PushStyleColor(ImGuiCol_Text, theme::foreground());
             } else {
@@ -718,9 +698,15 @@ void LogDrawer::drawCalendar(UiContext& ui) {
                 ImGui::PushStyleColor(ImGuiCol_Text, theme::mutedFg());
             }
             if (ImGui::Button(label, ImVec2(cellW, cellH))) {
-                selectedDate_ = ymd;
-                if (hasLog) {
-                    ui.client.playDate(ymd);
+                const bool changed = selectedDate_ != date;
+                selectedDate_ = date;
+                if (hasRuns && changed) {
+                    tlLevel_ = 0;
+                    if (first->live) {
+                        ui.arena.unpinRun();
+                    } else {
+                        ui.arena.pinRun(*first);
+                    }
                 }
             }
             ImGui::PopStyleColor(2);
@@ -728,171 +714,125 @@ void LogDrawer::drawCalendar(UiContext& ui) {
         }
     }
     ImGui::PopStyleVar();
-    ImGui::SetCursorScreenPos(
-        ImVec2(grid0.x, grid0.y + dowH + 4.0f + (cellH + gap) * static_cast<float>(weeks)));
+    ImGui::SetCursorScreenPos(ImVec2(grid0.x, grid0.y + dowH + 4.0f + (cellH + gap) * static_cast<float>(weeks)));
     ImGui::Dummy(ImVec2(avail, 0.0f));
 }
 
-void LogDrawer::drawRuns(UiContext& ui) {
+// Below this share of seconds with data, a run is marked missing frames.
+constexpr double kMissingFramesBelow = 0.9;
+
+void LogDrawer::drawRuns(UiContext& ui, float height) {
     drawSectionLabel("Runs");
-    const auto* day = isReplayLogDate(selectedDate_) ? findDay(ui.arena, selectedDate_) : nullptr;
-    if (!ui.client.haveHistoryCatalog() && day == nullptr) {
+    if (!ui.client.helloOk() && ui.arena.runs.empty()) {
         ImGui::TextColored(theme::mutedFg(), "Loading runs…");
         return;
     }
-
-    struct Row {
-        std::uint64_t minMs = 0;
-        std::uint64_t maxMs = 0;
-        std::string id;
-        bool hasVideo = false;
-        std::uint64_t sampleCount = 0;
-        const ctrl::Message::CatalogSession* catalog = nullptr;
-        const ctrl::Message::DriveDay* extractDay = nullptr;
-        std::uint64_t extractCursor = 0;
-    };
-    std::vector<Row> rows;
-    if (ui.client.haveHistoryCatalog()) {
-        for (const auto& sess : ui.client.historyCatalog()) {
-            if (sess.maxMs <= sess.minMs) {
-                continue;
-            }
-            if (!selectedDate_.empty() &&
-                !sessionOverlapsLocalYmd(sess.minMs, sess.maxMs, selectedDate_)) {
-                continue;
-            }
-            Row row;
-            row.minMs = sess.minMs;
-            row.maxMs = sess.maxMs;
-            row.id = sess.id;
-            row.hasVideo = sess.hasVideo;
-            row.sampleCount = sess.sampleCount;
-            row.catalog = &sess;
-            rows.push_back(std::move(row));
+    std::vector<const ctrl2::Run*> rows;
+    for (const auto& run : ui.arena.runs) {
+        if (selectedDate_.empty() || runOnDate(run, selectedDate_)) {
+            rows.push_back(&run);
         }
     }
-
-    const auto rangesOverlap = [](std::uint64_t a0, std::uint64_t a1, std::uint64_t b0, std::uint64_t b1) {
-        return a1 > b0 && a0 < b1;
-    };
-    if (day != nullptr) {
-        auto coveredByCatalog = [&](std::uint64_t t0, std::uint64_t t1) {
-            if (t1 <= t0) {
-                t1 = t0 + 1;
-            }
-            for (const auto& row : rows) {
-                if (row.catalog != nullptr && rangesOverlap(row.minMs, row.maxMs, t0, t1)) {
-                    return true;
-                }
-            }
-            return false;
-        };
-        if (day->sessions.empty()) {
-            if (rows.empty()) {
-                Row row;
-                row.id = day->date;
-                row.extractDay = day;
-                rows.push_back(std::move(row));
-            }
-        } else {
-            for (int i = 0; i < static_cast<int>(day->sessions.size()); ++i) {
-                const auto& sess = day->sessions[static_cast<std::size_t>(i)];
-                std::uint64_t t0 = sess.startMs;
-                if (t0 == 0 && i > 0) {
-                    double acc = 0.0;
-                    for (int j = 0; j < i; ++j) {
-                        acc += day->sessions[static_cast<std::size_t>(j)].durationS;
-                    }
-                    t0 = static_cast<std::uint64_t>(acc * 1000.0);
-                }
-                const std::uint64_t t1 =
-                    sess.durationS > 0.0 ? t0 + static_cast<std::uint64_t>(sess.durationS * 1000.0 + 0.5)
-                                         : t0 + 1;
-                if (t0 != 0 && unixMsLooksLikeWall(t0) && coveredByCatalog(t0, t1)) {
-                    continue;
-                }
-                Row row;
-                row.minMs = t0;
-                row.maxMs = t1;
-                row.id = sess.id.empty() ? day->date : sess.id;
-                row.extractDay = day;
-                row.extractCursor = t0;
-                rows.push_back(std::move(row));
-            }
+    std::sort(rows.begin(), rows.end(), [](const ctrl2::Run* a, const ctrl2::Run* b) {
+        if (a->startMs != b->startMs) {
+            return a->startMs > b->startMs;
         }
-    }
-
-    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
-        if (a.minMs != b.minMs) {
-            return a.minMs > b.minMs;
-        }
-        return a.id > b.id;
+        return a->id > b->id;
     });
     if (rows.empty()) {
         ImGui::TextColored(theme::mutedFg(), "No runs this day.");
         return;
     }
 
-    const std::string& pinned = ui.arena.pinnedCatalogId();
-    const bool onExtractDay =
-        day != nullptr && ui.arena.source == ctrl::SourceKind::LogReplay &&
-        (ui.arena.sourcePath == day->path || pathMentions(ui.arena.sourcePath, day->date));
-    const std::uint64_t cursor = ui.arena.timeline().cursorMs;
-    ImGui::BeginChild("##runs-list", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
-    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
-        const Row& row = rows[static_cast<std::size_t>(i)];
-        const double durS = row.maxMs > row.minMs ? static_cast<double>(row.maxMs - row.minMs) / 1000.0
-                                                  : (row.extractDay != nullptr ? row.extractDay->durationS : 0.0);
+    const bool pinned = ui.arena.catalogPinned();
+    const std::string& pinnedId = ui.arena.pinnedRunId();
+    ImGui::BeginChild("##runs-list", ImVec2(0.0f, height), ImGuiChildFlags_None);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const ctrl2::Run& run = *rows[i];
+        const auto t0 = runStartMs(run);
+        const auto t1 = runEndMs(run);
+        const double durS = t1 > t0 ? static_cast<double>(t1 - t0) / 1000.0 : 0.0;
+        // A run with data in under 90% of its seconds dropped frames on the way
+        // (link dropouts), or is an old recording that kept little: say so, so a
+        // run that plays with gaps or blank values does not look broken.
+        const bool missingFrames = !run.live && run.coverage > 0.0 && run.coverage < kMissingFramesBelow;
+        // "missing frames" goes on a second line: the drawer is too narrow for it
+        // after the times and the duration.
+        const char* tag = run.live ? "  LIVE" : (missingFrames ? "\nmissing frames" : "");
         char label[160];
-        if (row.minMs != 0 && unixMsLooksLikeWall(row.minMs)) {
-            char t0[32];
-            char t1[32];
-            formatLocalClock(row.minMs, t0, sizeof(t0), ClockParts::Time);
-            formatLocalClock(row.maxMs != 0 ? row.maxMs : row.minMs, t1, sizeof(t1), ClockParts::Time);
-            std::snprintf(label, sizeof(label), "%s–%s  %s%s", t0, t1, formatDuration(durS).c_str(),
-                          row.hasVideo ? "  vid" : "");
+        if (t0 != 0 && unixMsLooksLikeWall(t0)) {
+            char a[32];
+            char b[32];
+            formatLocalClock(t0, a, sizeof(a), ClockParts::Time);
+            formatLocalClock(t1, b, sizeof(b), ClockParts::Time);
+            std::snprintf(label, sizeof(label), "%s–%s  %s%s", a, run.live ? "now" : b, formatDuration(durS).c_str(),
+                          tag);
         } else {
-            std::snprintf(label, sizeof(label), "%s  %s%s", row.id.c_str(), formatDuration(durS).c_str(),
-                          row.hasVideo ? "  vid" : "");
+            std::snprintf(label, sizeof(label), "%s  %s%s", run.id.c_str(), formatDuration(durS).c_str(), tag);
         }
-        bool sel = row.catalog != nullptr && pinned == row.catalog->id;
-        if (!sel && row.extractDay != nullptr && onExtractDay) {
-            sel = row.extractCursor == 0
-                      ? pinned.empty()
-                      : (cursor >= row.minMs && (row.maxMs == 0 || cursor < row.maxMs));
-        }
-        ImGui::PushID(i);
-        const float csvW = row.catalog != nullptr ? 44.0f : 0.0f;
+        const bool sel = run.live ? !pinned || pinnedId == run.id : pinned && pinnedId == run.id;
+        ImGui::PushID(static_cast<int>(i));
+        const float csvW = 44.0f;
         const float labelW = std::max(16.0f, ImGui::GetContentRegionAvail().x - csvW);
-        if (ImGui::Selectable(label, sel, ImGuiSelectableFlags_None, ImVec2(labelW, 0.0f))) {
-            if (row.catalog != nullptr) {
-                ui.client.playCatalogSession(*row.catalog);
-            } else if (row.extractDay != nullptr) {
-                ui.client.playLog(row.extractDay->path, row.extractCursor);
+        if (run.live) {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme::accent());
+        } else if (missingFrames) {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme::warning());
+        }
+        const float rowH = missingFrames ? ImGui::GetTextLineHeight() * 2.0f : 0.0f;
+        if (ImGui::Selectable(label, sel, ImGuiSelectableFlags_None, ImVec2(labelW, rowH))) {
+            tlLevel_ = 0;
+            if (run.live) {
+                ui.arena.unpinRun();
+            } else {
+                ui.arena.pinRun(run);
             }
+        }
+        if (run.live || missingFrames) {
+            ImGui::PopStyleColor();
         }
         if (ImGui::IsItemHovered()) {
-            if (row.catalog != nullptr) {
-                ImGui::SetTooltip("%s\nsamples=%llu", row.catalog->id.c_str(),
-                                  static_cast<unsigned long long>(row.sampleCount));
-            } else {
-                ImGui::SetTooltip("%s", row.id.c_str());
+            char cover[64] = "";
+            if (run.coverage > 0.0) {
+                std::snprintf(cover, sizeof(cover), "\ndata in %.0f%% of its seconds", run.coverage * 100.0);
             }
+            ImGui::SetTooltip("%s\nrev %lld, dbc %.12s%s%s%s", run.id.c_str(), static_cast<long long>(run.rev),
+                              run.dbcSha.c_str(), run.source.empty() ? "" : "\nsource ", run.source.c_str(), cover);
         }
-        if (row.catalog != nullptr) {
-            ImGui::SameLine(0.0f, 4.0f);
-            if (ImGui::SmallButton("CSV")) {
-                exportOpen_ = true;
-                exportSession_ = row.catalog->id;
-                exportDurMs_ = row.maxMs > row.minMs ? row.maxMs - row.minMs : 0;
-                exportSamples_ = row.sampleCount;
-                setMapsOverlayHoldOff(true);
-            }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Download selected signals as CSV");
-            }
+        ImGui::SameLine(0.0f, 4.0f);
+        if (ImGui::SmallButton("CSV")) {
+            exportOpen_ = true;
+            exportSession_ = run.id;
+            exportDurMs_ = t1 > t0 ? t1 - t0 : 0;
+            setMapsOverlayHoldOff(true);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Download selected signals as CSV");
         }
         ImGui::PopID();
+    }
+    ImGui::EndChild();
+}
+
+void LogDrawer::drawLog(UiContext& ui) {
+    ImGui::SetNextItemOpen(showLog_, ImGuiCond_Always);
+    showLog_ = ImGui::CollapsingHeader("Log##client-log");
+    if (!showLog_) {
+        return;
+    }
+    ImGui::BeginChild("##log-lines", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+    const auto& lines = ui.arena.logs();
+    const std::size_t first = lines.size() > kLogLinesShown ? lines.size() - kLogLinesShown : 0;
+    theme::pushSmallFont();
+    for (std::size_t i = first; i < lines.size(); ++i) {
+        const LogLine& line = lines[i];
+        char t[32];
+        formatLocalClock(line.tMs, t, sizeof(t), ClockParts::Time);
+        ImGui::TextColored(line.error ? theme::danger() : theme::mutedFg(), "%s  %s", t, line.text.c_str());
+    }
+    theme::popSmallFont();
+    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.0f) {
+        ImGui::SetScrollHereY(1.0f);
     }
     ImGui::EndChild();
 }
@@ -904,44 +844,6 @@ void LogDrawer::drawPanel(UiContext& ui, ImVec2 size) {
                       ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleVar();
     ImGui::Text("Logs");
-    theme::pushSmallFont();
-    ImGui::TextColored(theme::mutedFg(), "Pick a run. Live to leave.");
-    theme::popSmallFont();
-    std::vector<std::string> dates;
-    for (const auto& day : ui.arena.driveDays) {
-        if (isReplayLogDate(day.date)) {
-            dates.push_back(day.date);
-        }
-    }
-    for (const auto& row : ui.client.historyCatalog()) {
-        if (row.maxMs <= row.minMs) {
-            continue;
-        }
-        const auto a = localYmdFromUnixMs(row.minMs);
-        const auto b = localYmdFromUnixMs(row.maxMs);
-        if (isReplayLogDate(a)) {
-            dates.push_back(a);
-        }
-        if (isReplayLogDate(b) && b != a) {
-            dates.push_back(b);
-        }
-    }
-    std::sort(dates.begin(), dates.end());
-    dates.erase(std::unique(dates.begin(), dates.end()), dates.end());
-    if (!dates.empty()) {
-        theme::pushSmallFont();
-        for (int i = 0; i < static_cast<int>(dates.size()); ++i) {
-            if (i > 0) {
-                ImGui::SameLine();
-            }
-            if (ImGui::SmallButton((dates[static_cast<std::size_t>(i)] + "##logdate").c_str())) {
-                selectedDate_ = dates[static_cast<std::size_t>(i)];
-                calReady_ = false;
-                ui.client.playDate(selectedDate_);
-            }
-        }
-        theme::popSmallFont();
-    }
     ImGui::Separator();
     drawTimeline(ui);
     ImGui::Dummy(ImVec2(0.0f, 6.0f));
@@ -949,7 +851,11 @@ void LogDrawer::drawPanel(UiContext& ui, ImVec2 size) {
     drawCalendar(ui);
     ImGui::Dummy(ImVec2(0.0f, 6.0f));
     ImGui::Separator();
-    drawRuns(ui);
+    // The runs take the rest, less the log's header (and its lines when open).
+    const float logH = ImGui::GetFrameHeightWithSpacing() + (showLog_ ? size.y * 0.25f : 0.0f);
+    const float runsH = std::max(60.0f, ImGui::GetContentRegionAvail().y - logH - ImGui::GetTextLineHeightWithSpacing());
+    drawRuns(ui, runsH);
+    drawLog(ui);
     ImGui::EndChild();
     ImGui::PopStyleColor();
 }
@@ -972,25 +878,42 @@ void LogDrawer::draw(UiContext& ui, ImVec2 size) {
         drawPanel(ui, ImVec2(width_, size.y));
     }
     setMapsOverlayHoldOff(exportOpen_);
+    openPendingDownload(ui);
 }
 
-void LogDrawer::startExportDownload(const std::vector<std::string>& keys) const {
+void LogDrawer::startExportDownload(UiContext& ui, const std::vector<std::string>& keys) const {
     if (exportSession_.empty()) {
         return;
     }
-    std::string url = "/export.csv?session=";
-    url += urlEncode(exportSession_);
-    url += "&level=";
-    url += std::to_string(exportLevel_);
+    std::string query = "session=";
+    query += urlEncode(exportSession_);
+    query += "&level=";
+    query += std::to_string(exportLevel(ui.arena, exportRate_));
     if (exportScope_ == ExportScope::All) {
-        url += "&signals=all";
+        query += "&signals=all";
     } else {
         for (const auto& key : keys) {
-            url += "&sig=";
-            url += urlEncode(key);
+            query += "&sig=";
+            query += urlEncode(key);
         }
     }
+    // The server hands out a one-time ticket first; the download starts when it arrives.
+    ui.client.requestExport(std::move(query));
+}
+
+void LogDrawer::openPendingDownload(UiContext& ui) const {
+    const std::string url = ui.client.takeExportUrl();
+    if (url.empty()) {
+        return;
+    }
+#ifdef __EMSCRIPTEN__
     photon_open_url(url.c_str());
+    ui.arena.pushLog("CSV export started");
+#else
+    // The desktop app has no browser of its own: the link goes on the clipboard.
+    ImGui::SetClipboardText(url.c_str());
+    ui.arena.pushLog("CSV export link copied to the clipboard; open it in a browser within 60 s");
+#endif
 }
 
 void LogDrawer::drawExportPopup(UiContext& ui) {
@@ -1016,21 +939,21 @@ void LogDrawer::drawExportPopup(UiContext& ui) {
     ImGui::TextUnformatted(exportSession_.c_str());
     theme::pushSmallFont();
     ImGui::TextColored(theme::mutedFg(), "%s  %s", formatDuration(static_cast<double>(exportDurMs_) / 1000.0).c_str(),
-                       rateLabel(exportLevel_));
+                       rateLabel(exportRate_));
     theme::popSmallFont();
     ImGui::Separator();
 
     ImGui::TextColored(theme::mutedFg(), "Rate");
-    if (ImGui::RadioButton("1 Hz", exportLevel_ == 2)) {
-        exportLevel_ = 2;
+    if (ImGui::RadioButton("1 Hz", exportRate_ == 2)) {
+        exportRate_ = 2;
     }
     ImGui::SameLine();
-    if (ImGui::RadioButton("10 Hz", exportLevel_ == 1)) {
-        exportLevel_ = 1;
+    if (ImGui::RadioButton("10 Hz", exportRate_ == 1)) {
+        exportRate_ = 1;
     }
     ImGui::SameLine();
-    if (ImGui::RadioButton("Raw", exportLevel_ == 0)) {
-        exportLevel_ = 0;
+    if (ImGui::RadioButton("Raw", exportRate_ == 0)) {
+        exportRate_ = 0;
     }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Every stored sample. A full run is about a gigabyte.");
@@ -1114,28 +1037,27 @@ void LogDrawer::drawExportPopup(UiContext& ui) {
             }
         } else {
             ImGui::TextUnformatted("Every signal stored in this run.");
-            if (exportLevel_ == 0) {
+            if (exportRate_ == 0) {
                 ImGui::TextColored(theme::warning(), "Raw + all signals is about a gigabyte.");
             }
         }
         ImGui::EndChild();
     }
 
+    // A rough size: rows times about 70 bytes a row.
     const double durS = static_cast<double>(exportDurMs_) / 1000.0;
     double rows = 0.0;
-    if (exportScope_ == ExportScope::All && exportLevel_ == 0 && exportSamples_ > 0) {
-        rows = static_cast<double>(exportSamples_);
-    } else if (exportScope_ != ExportScope::All) {
-        const double hz = exportLevel_ == 0 ? 50.0 : (exportLevel_ == 1 ? 10.0 : 1.0);
+    if (exportScope_ != ExportScope::All) {
+        const double hz = exportRate_ == 0 ? 50.0 : (exportRate_ == 1 ? 10.0 : 1.0);
         rows = static_cast<double>(downloadKeys.size()) * durS * hz;
     } else {
-        const double hz = exportLevel_ == 1 ? 10.0 : 1.0;
-        rows = std::max(1.0, durS) * hz * 200.0;
+        const double hz = exportRate_ == 0 ? 50.0 : (exportRate_ == 1 ? 10.0 : 1.0);
+        const double signals = ui.arena.signalCatalog.empty() ? 200.0 : static_cast<double>(ui.arena.signalCatalog.size());
+        rows = std::max(1.0, durS) * hz * signals;
     }
     theme::pushSmallFont();
-    if (exportScope_ == ExportScope::All && exportLevel_ == 0) {
-        ImGui::TextColored(theme::warning(), "About %s. Excel will not open this.",
-                           formatBytes(rows * 70.0).c_str());
+    if (exportScope_ == ExportScope::All && exportRate_ == 0) {
+        ImGui::TextColored(theme::warning(), "About %s. Excel will not open this.", formatBytes(rows * 70.0).c_str());
     } else if (exportScope_ == ExportScope::Pick && downloadKeys.empty()) {
         ImGui::TextColored(theme::mutedFg(), "Pick at least one signal.");
     } else if (exportScope_ == ExportScope::Mapped && mapped.empty()) {
@@ -1145,7 +1067,7 @@ void LogDrawer::drawExportPopup(UiContext& ui) {
     }
     theme::popSmallFont();
 
-    const bool canGo = !exportSession_.empty() &&
+    const bool canGo = !exportSession_.empty() && ui.client.helloOk() && !ui.client.exportPending() &&
                        (exportScope_ == ExportScope::All ||
                         (exportScope_ == ExportScope::Mapped && !mapped.empty()) ||
                         (exportScope_ == ExportScope::Pick && !downloadKeys.empty()));
@@ -1153,7 +1075,7 @@ void LogDrawer::drawExportPopup(UiContext& ui) {
         ImGui::BeginDisabled();
     }
     if (ImGui::Button("Download", ImVec2(120.0f, 0.0f))) {
-        startExportDownload(downloadKeys);
+        startExportDownload(ui, downloadKeys);
         exportOpen_ = false;
         ImGui::CloseCurrentPopup();
     }

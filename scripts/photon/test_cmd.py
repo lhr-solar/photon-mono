@@ -42,7 +42,8 @@ def main(words) -> None:
         print("go: server/cache not run (unfinished; python tests/go/run.py test ./cache)")
 
     if run["native"]:
-        presets = [native_preset(desktop, config) for desktop in (True, False)]
+        # The tests compile the UI sources, which need ImGui and SDL, so only the desktop tree runs them.
+        presets = [native_preset(desktop, config) for desktop in (True,)]
         presets = [p for p in presets if (BUILD_ROOT / p / "CMakeCache.txt").exists()]
         if not presets and not state.dry_run:
             fail("no native build tree for " + config + ". Run: photon build --config " + config)

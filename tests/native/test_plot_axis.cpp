@@ -45,12 +45,18 @@ void runPlotAxisTests() {
         allNan.t = {nan};
         allNan.y = {nan};
         CHECK(!samplePlotArraysAt(allNan, 1500.0, y));
-        CHECK(!photon::ui::plotArraysAllFinite(hist, 4));
+        // A NaN point is a break in the line, so the series still draws.
+        CHECK(photon::ui::plotArraysDrawable(hist, 4));
+        CHECK(!photon::ui::plotArraysDrawable(allNan, 1));
         PlotArrays clean;
         clean.t = {1000.0, 2000.0};
         clean.y = {1.0, 2.0};
-        CHECK(photon::ui::plotArraysAllFinite(clean, 2));
-        CHECK(!photon::ui::plotArraysAllFinite(clean, 3));
+        CHECK(photon::ui::plotArraysDrawable(clean, 2));
+        CHECK(!photon::ui::plotArraysDrawable(clean, 3));
+        PlotArrays infinite;
+        infinite.t = {1000.0, 2000.0};
+        infinite.y = {1.0, HUGE_VAL};
+        CHECK(!photon::ui::plotArraysDrawable(infinite, 2));
     }
 
     {
@@ -225,6 +231,135 @@ void runPlotAxisTests() {
     }
 
     {
+        // Value axes: plain numbers, never scientific notation.
+        using photon::ui::formatPlotValue;
+        char buf[64]{};
+        const auto fmt = [&](double v) {
+            formatPlotValue(v, buf, static_cast<int>(sizeof(buf)), nullptr);
+            return std::string(buf);
+        };
+        CHECK(fmt(0.0) == "0");
+        CHECK(fmt(96.27) == "96.3");
+        CHECK(fmt(5.0) == "5");
+        CHECK(fmt(0.125) == "0.125");
+        CHECK(fmt(-20.0) == "-20");
+        CHECK(fmt(12345.0) == "12,345");
+        CHECK(fmt(-2500000.0) == "-2,500,000");
+        CHECK(fmt(2.5e12) == "2,500,000,000,000");
+        CHECK(fmt(0.0004) == "0.0004");
+        CHECK(fmt(1e7).find('e') == std::string::npos);
+
+        // Larger SI units once an axis reaches the thousands.
+        using photon::ui::chooseUnitScale;
+        using photon::ui::formatPlotValueScaled;
+        const auto km = chooseUnitScale("m", 0.0, 12000.0);
+        CHECK(km.unit == "km" && km.div == 1e3);
+        photon::ui::AxisFormat kmFmt{km.div, photon::ui::axisDecimals(0.0, 12.0)};
+        formatPlotValueScaled(12000.0, buf, static_cast<int>(sizeof(buf)), &kmFmt);
+        CHECK(std::string(buf) == "12");
+
+        // Decimals follow the tick spacing, not the size: a 0.01 V wide axis at
+        // 100 V tells its ticks apart instead of reading 100 six times.
+        using photon::ui::axisDecimals;
+        CHECK(axisDecimals(99.995, 100.005) == 3);
+        photon::ui::AxisFormat tight{1.0, axisDecimals(99.995, 100.005)};
+        formatPlotValueScaled(100.002, buf, static_cast<int>(sizeof(buf)), &tight);
+        CHECK(std::string(buf) == "100.002");
+        CHECK(axisDecimals(0.0, 140.0) == 0);
+        CHECK(axisDecimals(0.0, 1.0) == 1);
+        photon::ui::AxisFormat big{1.0, 0};
+        formatPlotValueScaled(-12345.0, buf, static_cast<int>(sizeof(buf)), &big);
+        CHECK(std::string(buf) == "-12,345");
+        CHECK(chooseUnitScale("W", -2500.0, 100.0).unit == "kW");
+        CHECK(chooseUnitScale("Wh", 0.0, 3.2e6).unit == "MWh");
+        CHECK(chooseUnitScale("V", 0.0, 140.0).unit == "V");      // below a thousand: unchanged
+        CHECK(chooseUnitScale("rpm", 0.0, 5000.0).unit == "rpm");  // takes no prefix
+        CHECK(chooseUnitScale("g", 0.0, 5000.0).unit == "g");      // g-force, not grams
+    }
+
+    {
+        // Plot clock ticks: 12-hour with AM/PM for wall-clock times.
+        using photon::ui::formatPlotClock;
+        char buf[48]{};
+        formatPlotClock(1757088000000.0, buf, static_cast<int>(sizeof(buf)), nullptr);
+        CHECK(std::strstr(buf, " AM") != nullptr || std::strstr(buf, " PM") != nullptr);
+        // A sub-second tick: no AM/PM, no trailing zeros.
+        formatPlotClock(1757088000200.0, buf, static_cast<int>(sizeof(buf)), nullptr);
+        CHECK(std::strstr(buf, "M") == nullptr);
+        CHECK(std::strstr(buf, ".2") != nullptr && std::strstr(buf, ".200") == nullptr);
+        formatPlotClock(3661000.0, buf, static_cast<int>(sizeof(buf)), nullptr);
+        CHECK(std::strcmp(buf, "01:01:01") == 0);  // elapsed time, not a wall clock
+    }
+
+    {
+        // A zoomed window stays on the run: at most the whole run, slid inside it.
+        using photon::ui::fitWindowToRun;
+        double lo = 1000.0 - 43200000.0;
+        double hi = 1000.0 + 43200000.0;  // a day around a 9 minute run
+        fitWindowToRun(0.0 + 1000.0, 1000.0 + 540000.0, lo, hi);
+        CHECK(lo == -26000.0 && hi == 568000.0);  // the run and 5% at each end
+        lo = 500000.0;
+        hi = 600000.0;  // past the run's end: slid back
+        fitWindowToRun(1000.0, 541000.0, lo, hi);
+        CHECK(hi == 568000.0 && lo == 468000.0);
+        lo = 10.0;
+        hi = 99999999.0;  // run unknown: unchanged
+        fitWindowToRun(0.0, 0.0, lo, hi);
+        CHECK(lo == 10.0 && hi == 99999999.0);
+    }
+
+    {
+        // Ctrl+wheel zoom step: a mouse notch halves or doubles the window; a
+        // trackpad's small step zooms a little; nothing runs away.
+        using photon::ui::plotWheelZoomFactor;
+        CHECK(std::fabs(plotWheelZoomFactor(1.0f) - 0.5) < 1e-9);
+        CHECK(std::fabs(plotWheelZoomFactor(-1.0f) - 2.0) < 1e-9);
+        CHECK(plotWheelZoomFactor(0.1f) > 0.9 && plotWheelZoomFactor(0.1f) < 1.0);
+        CHECK(plotWheelZoomFactor(10.0f) == 0.25);
+        CHECK(plotWheelZoomFactor(-10.0f) == 4.0);
+    }
+
+    {
+        // Value zoom: out as far as the line from zero, never into negative volts.
+        using photon::ui::limitValueZoom;
+        double lo = -5000.0;
+        double hi = 5000.0;
+        CHECK(limitValueZoom(118.128, 118.134, lo, hi));
+        CHECK(lo == 0.0);
+        CHECK(hi > 118.134 && hi <= 118.134 * 1.25 + 1e-6);
+        lo = 118.0;
+        hi = 118.3;  // a zoom inside the limit is kept as it is
+        CHECK(limitValueZoom(118.128, 118.134, lo, hi));
+        CHECK(lo == 118.0 && hi == 118.3);
+        lo = -10.0;
+        hi = 10.0;  // current near zero, both signs: four times its range
+        CHECK(limitValueZoom(-0.06, 0.04, lo, hi));
+        CHECK(hi - lo <= 0.1 * 4.0 + 1e-9);
+        lo = 200.0;
+        hi = 201.0;  // dragged off the data, zoomed out: back over all of it
+        CHECK(limitValueZoom(118.128, 118.134, lo, hi));
+        CHECK(lo <= 118.128 && hi >= 118.134 && std::fabs((hi - lo) - 1.0) < 1e-9);
+        lo = 118.140;
+        hi = 118.142;  // zoomed in past the data's top: back to a quarter-range above it
+        CHECK(limitValueZoom(118.128, 118.134, lo, hi));
+        CHECK(std::fabs(hi - 118.1355) < 1e-9 && std::fabs(lo - 118.1335) < 1e-9);
+        lo = -3.0e7;
+        hi = 3.0e7;
+        CHECK(!limitValueZoom(0.0, 0.0, lo, hi));  // nothing fitted: drop the zoom
+    }
+
+    {
+        // The pointer readout: whole clock with milliseconds and AM/PM.
+        using photon::ui::formatReadoutClock;
+        char buf[48]{};
+        formatReadoutClock(1757088000789.0, buf, static_cast<int>(sizeof(buf)));
+        CHECK(std::strstr(buf, ".789 ") != nullptr);
+        CHECK(std::strstr(buf, " AM") != nullptr || std::strstr(buf, " PM") != nullptr);
+        formatReadoutClock(3661005.0, buf, static_cast<int>(sizeof(buf)));
+        CHECK(std::strcmp(buf, "01:01:01.005") == 0);
+    }
+
+    {
         using photon::ui::timelineHourRange;
         using photon::ui::timelineMinuteRange;
         using photon::ui::timelineSecondRange;
@@ -323,5 +458,31 @@ void runPlotAxisTests() {
         CHECK(hi < 20.0);
         CHECK(lo <= 4.0);
         CHECK(hi >= 4.0);
+
+        // A real peak (a few samples of high current) stays in view.
+        std::vector<double> amps(60, 0.0);
+        for (int k = 20; k < 24; ++k) {
+            amps[static_cast<std::size_t>(k)] = 38.0;
+        }
+        amps[45] = -241.0;  // a one-sample glitch does not stretch the axis
+        lo = 0.0;
+        hi = 1.0;
+        have = false;
+        extendYFromLine(amps, lo, hi, have);
+        CHECK(have);
+        CHECK(hi >= 38.0);
+        CHECK(lo > -1.0);
+
+        // A signal flipping between two levels each sample keeps both in view.
+        std::vector<double> volts;
+        for (int k = 0; k < 80; ++k) {
+            volts.push_back(k % 2 == 0 ? 99.94 : 122.77);
+        }
+        lo = 0.0;
+        hi = 1.0;
+        have = false;
+        extendYFromLine(volts, lo, hi, have);
+        CHECK(have);
+        CHECK(lo <= 99.94 && hi >= 122.77);
     }
 }

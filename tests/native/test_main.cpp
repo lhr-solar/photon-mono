@@ -1,7 +1,6 @@
 #include "photon/canp.hpp"
 #include "photon/control.hpp"
 #include "photon/protocol.hpp"
-#include "photon/video_udp.hpp"
 #include "photon/ws_handshake.hpp"
 #include "test_harness.hpp"
 
@@ -26,15 +25,14 @@ void runTsdbLiveTests();
 void runTileCacheTests();
 void runAnalysisRuntimeTests();
 void runTilePersistTests();
-void runSessionHistoryTests();
-void runReplayViewTests();
-void runLogSwitchTests();
-void runCliTests();
-void runLiveFanoutTests();
-void runAnalysisComputeTests();
 void runAnalysisWorkbookTests();
 void runAnalysisOverlayTests();
 void runPlotAxisTests();
+void runChartGridTests();
+void runProtocolV2Tests();
+void runControlV2Tests();
+void runLiveV2Tests();
+void runVideoV2Tests();
 
 namespace {
 
@@ -558,34 +556,6 @@ void testCanpRoundTrip() {
     CHECK(streamed->seq == 7);
 }
 
-void testVideoUdpAssemble() {
-    photon::video::ServerFrame frame;
-    frame.timestampMs = 99;
-    frame.flags = photon::video::kFlagKeyframe;
-    frame.payload.assign(2500, 0x65);
-    // Server fragments at 1200 B; emulate two packets then the tail.
-    photon::video::UdpPacket a;
-    a.frameSeq = 3;
-    a.fragIndex = 0;
-    a.fragCount = 3;
-    a.timestampMs = 99;
-    a.flags = photon::video::kFlagKeyframe;
-    a.payload.assign(frame.payload.begin(), frame.payload.begin() + 1200);
-    photon::video::UdpPacket b = a;
-    b.fragIndex = 1;
-    b.payload.assign(frame.payload.begin() + 1200, frame.payload.begin() + 2400);
-    photon::video::UdpPacket c = a;
-    c.fragIndex = 2;
-    c.payload.assign(frame.payload.begin() + 2400, frame.payload.end());
-    photon::video::UdpAssembler asmblr;
-    CHECK(!asmblr.add(a).has_value());
-    CHECK(!asmblr.add(b).has_value());
-    auto got = asmblr.add(c);
-    CHECK(got.has_value());
-    CHECK(got->timestampMs == 99);
-    CHECK(got->payload.size() == 2500);
-}
-
 void testWsAcceptKey() {
     // RFC 6455 example key / accept pair.
     const std::string accept = photon::ws::acceptKey("dGhlIHNhbXBsZSBub25jZQ==");
@@ -601,7 +571,6 @@ int main() {
     testLatestCanPerId();
     testTimelineRoundTrip();
     testVideoFrameRoundTrip();
-    testVideoUdpAssemble();
     testControlJsonRoundTrip();
     testCanpRoundTrip();
     testWsAcceptKey();
@@ -619,15 +588,14 @@ int main() {
     runTileCacheTests();
     runAnalysisRuntimeTests();
     runTilePersistTests();
-    runSessionHistoryTests();
-    runReplayViewTests();
-    runLogSwitchTests();
-    runCliTests();
-    runLiveFanoutTests();
-    runAnalysisComputeTests();
     runAnalysisWorkbookTests();
     runAnalysisOverlayTests();
     runPlotAxisTests();
+    runChartGridTests();
+    runProtocolV2Tests();
+    runControlV2Tests();
+    runLiveV2Tests();
+    runVideoV2Tests();
 
     std::fprintf(stdout, "photon-tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

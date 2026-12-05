@@ -36,16 +36,16 @@ def check_toolchain(sel: Selection, words) -> None:
 
 def bundles(sel: Selection) -> dict:
     """What each bundle under out/dist holds: install components from the native tree,
-    Go programs from out/build/go, and the page (the web component) from the web tree."""
+    Go programs from out/build/go, and the page (the web component) from the web tree.
+    The client is the UI only; it talks to photon-server's /v2 socket directly."""
     dbc = str(Path("assets/dbc/carcan_telemcan.dbc"))
-    tracks = str(Path("assets/tracks"))
     out = {}
     if sel.server:
         out["server"] = dict(native=["server"], go=[exe("photon-server"), exe("photon-sshd")], web=False,
-                             expect=[exe("photon-server"), exe("photon-sshd"), exe("photon-index"), dbc])
+                             expect=[exe("photon-server"), exe("photon-sshd"), dbc])
     if sel.client:
         native = ["client"]
-        expect = [exe("photon-backend"), dbc, tracks]
+        expect = []
         if sel.desktop:
             native.append("desktop")
             expect += [exe("photon-ui"), str(Path("assets/fonts")), str(Path("assets/maps3d.html"))]
@@ -54,7 +54,7 @@ def bundles(sel: Selection) -> dict:
         out["client"] = dict(native=native, go=[], web=sel.web, expect=expect)
     if sel.server and sel.client and sel.web:
         out["station"] = dict(native=["server", "client"], go=[exe("photon-server"), exe("photon-sshd")], web=True,
-                              expect=[exe("photon-server"), exe("photon-index"), exe("photon-backend"), dbc, tracks,
+                              expect=[exe("photon-server"), dbc,
                                       str(Path("ui/photon.html")), str(Path("ui/models"))])
     if sel.tools:
         out["tools"] = dict(native=["tools"], go=[exe("photon-observer")], web=False,
@@ -70,24 +70,20 @@ def bundle_readme(name: str, folder: Path) -> str:
     set_pw = "set PHOTON_PASSWORD=<password>" if IS_WINDOWS else "export PHOTON_PASSWORD=<password>"
     sep = os.sep
     if name == "server":
-        return (f"Run from this folder:\n  {set_pw}\n  {run}{exe('photon-server')} -data-dir data -ui off\n\n"
-                "The DAQ dials TCP 6100. Clients read the CANP fan-out on 6500 and video on 6700.\n"
-                f"{exe('photon-index')} writes the TSDB to data{sep}tsdb. {exe('photon-server')} -h lists the flags.\n")
-    if name == "station":
         return (f"Run from this folder:\n  {set_pw}\n  {run}{exe('photon-server')} -data-dir data\n\n"
-                "The server starts photon-index and the local UI, then opens\n"
-                "http://127.0.0.1:8080/photon.html, which asks for the password once.\n")
+                "The DAQ dials TCP 6100 (CANP). Clients connect to ws://<this PC>:6900/v2.\n"
+                f"{exe('photon-server')} -h lists the flags.\n")
+    if name == "station":
+        return (f"Run from this folder:\n  {set_pw}\n  {run}{exe('photon-server')} -data-dir data -web-dir ui\n\n"
+                "The server serves the page at http://127.0.0.1:6900/photon.html, which asks for the\n"
+                "password once. Clients on the LAN use the same address with this PC's name.\n")
     if name == "client":
-        text = ("Run from this folder, the backend first:\n"
-                f"  {run}{exe('photon-backend')} --no-live-tail --assets-dir assets --daq-host <server> "
-                "--password <password>\n"
-                "Other sources: --source pcan, or --source log_replay --log-path <log or folder>.\n\nThen a UI:\n")
+        text = "The UI connects straight to a photon-server's /v2 socket (port 6900 by default).\n\n"
         if (folder / exe("photon-ui")).exists():
-            text += f"  {run}{exe('photon-ui')}\n"
+            text += f"  {run}{exe('photon-ui')} --ws ws://<server>:6900/v2 --password <password>\n"
         if (folder / "ui" / "photon.html").exists():
-            python = "python" if IS_WINDOWS else "python3"
-            text += (f"  {python} -m http.server 8080 --bind 127.0.0.1 --directory ui\n"
-                     "  and open http://127.0.0.1:8080/photon.html\n")
+            text += ("  The page is served by a station or a server started with -web-dir ui;\n"
+                     "  open its address, e.g. http://<server>:6900/photon.html\n")
         return text
     if name == "tools":
         return (f"{run}{exe('photon-export')} --store <data{sep}tsdb> --list-sessions\n"
@@ -170,18 +166,15 @@ def main(words) -> None:
         fail("stop these first, they run from " + rel(DIST) + ": " + procs.describe(busy))
 
     targets = []
-    if sel.server:
-        targets.append("photon-index")
-    if sel.client:
-        targets.append("photon-backend")
-    if sel.desktop:
+    if sel.client and sel.desktop:
         targets.append("photon-ui")
     if sel.tools:
         targets.append("photon-export")
     # PHOTON_CMAKE_ARGS: extra configure arguments, e.g. a cross-compile target.
     extra = shlex.split(os.environ.get("PHOTON_CMAKE_ARGS", ""), posix=not IS_WINDOWS)
     run_step("cmake", ["cmake", "--preset", preset] + extra, cwd=UI_DIR)
-    run_step("cmake", ["cmake", "--build", "--preset", preset, "--target"] + targets, cwd=UI_DIR)
+    if targets:
+        run_step("cmake", ["cmake", "--build", "--preset", preset, "--target"] + targets, cwd=UI_DIR)
 
     go_builds = []
     if sel.server:

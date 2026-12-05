@@ -661,6 +661,30 @@ void testGopRingBoundsAndKeyframeSearch() {
     CHECK(tiny.nals()[0].videoMs == 2);
 }
 
+// Lost frames: a stretch with no picture between two buffered ones is found
+// around the cursor; the normal 33 ms spacing and config NALs are not holes.
+void testGopRingPictureHole() {
+    GopRing ring;
+    const std::vector<std::uint8_t> nal(100, 0x41);
+    ring.push(10'000, 2 /* config */, nal);
+    ring.push(10'000, 1 /* keyframe */, nal);
+    ring.push(10'033, 0, nal);
+    ring.push(10'066, 0, nal);
+    ring.push(11'866, 2 /* config */, nal);  // not a picture: the hole goes on
+    ring.push(11'900, 0, nal);
+    ring.push(11'933, 0, nal);
+    std::uint64_t from = 0;
+    std::uint64_t to = 0;
+    CHECK(!ring.pictureHoleAt(10'040, 300, from, to));
+    CHECK(ring.pictureHoleAt(10'500, 300, from, to));
+    CHECK(from == 10'066);
+    CHECK(to == 11'900);
+    CHECK(ring.pictureHoleAt(10'066, 300, from, to));
+    CHECK(!ring.pictureHoleAt(11'910, 300, from, to));
+    CHECK(!ring.pictureHoleAt(12'000, 300, from, to));  // nothing buffered after
+    CHECK(!ring.pictureHoleAt(9'000, 300, from, to));   // nothing before
+}
+
 void testReplayWindowDropsOtherDaysGop() {
     CursorPlayback pb;
     pb.setReplayWindow(200'000, 240'000);
@@ -709,6 +733,7 @@ void runVideoIndexTests() {
     testCoverageQuery();
     testRowAccumulation();
     testGopRingBoundsAndKeyframeSearch();
+    testGopRingPictureHole();
     testReplayWindowDropsOtherDaysGop();
     testClipLocateCoverageAndEncodeRoundTrip();
 }

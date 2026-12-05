@@ -1,7 +1,7 @@
 """What a build or a setup is for. photon build and photon setup both read these words.
 
-  server   photon-server, photon-sshd, photon-index, assets
-  client   photon-backend, assets, and the UI that --ui names (desktop when omitted)
+  server   photon-server, photon-sshd, assets
+  client   the UI that --ui names (desktop when omitted)
   station  server and client with the web page, which photon-server serves itself
   tools    photon-export, photon-observer
 

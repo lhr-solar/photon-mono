@@ -35,7 +35,8 @@
    CONFIG
    ============================================================ */
 
-#define SERVER_IP "150.136.85.207"
+/* photon-server on the Oracle A1 box (reserved IP; replaced the old Oracle relay 150.136.85.207). */
+#define SERVER_IP "150.136.31.14"
 #define SERVER_PORT 6100
 
 /* H.264/RTP video destination. */
@@ -87,6 +88,39 @@ static const char *NTP_SERVERS[] =
 
 #define GPS_PORT 17335
 
+/*
+ * Static address on IFACE, set at build time (e.g.
+ * -DCAR_STATIC_IP='"192.168.1.50/24"' -DCAR_STATIC_GW='"192.168.1.1"').
+ * Empty keeps DHCP. With a static address the link comes up without waiting
+ * for the modem's DHCP server, and the car is always at the same address on
+ * its network. Reserve the address on the modem so DHCP never hands it out.
+ */
+#ifndef CAR_STATIC_IP
+#define CAR_STATIC_IP ""
+#endif
+#ifndef CAR_STATIC_GW
+#define CAR_STATIC_GW ""
+#endif
+#ifndef CAR_STATIC_DNS
+#define CAR_STATIC_DNS "1.1.1.1"
+#endif
+
+/*
+ * Batches wait in the resend buffer until the server acknowledges them
+ * ("ACK1" + big-endian seq of the newest batch it has). After a reconnect
+ * everything not acknowledged is sent again, so a link dropout costs no data
+ * as long as it is shorter than the buffer (RESEND_SLOTS batches, ~1.9 KB
+ * each: 32768 is ~60 MB, about 10-18 minutes at the car's rate). A server
+ * that never acknowledges (an older build) is noticed after
+ * ACK_LEGACY_AFTER_MS and then nothing is kept for it.
+ */
+#ifndef RESEND_SLOTS
+#define RESEND_SLOTS 32768
+#endif
+#define ACK_LEGACY_AFTER_MS 10000
+/* Hold video while this many batches wait to be sent. */
+#define VIDEO_BACKLOG_PAUSE 8
+
 #define FIFO_SIZE 16384
 
 #define MAX_BATCH_FRAMES CANP_MAX_BATCH
@@ -112,6 +146,7 @@ typedef struct
     uint8_t dlc;
     uint8_t data[8];
     uint8_t bus;   // 0 = can0, 1 = can1, 2 = GPS
+    uint64_t rx_ms;
 } __attribute__((packed)) can_packet_t;
 
 typedef struct
@@ -187,6 +222,19 @@ static uint64_t current_time_ms(void)
 
     return (uint64_t)ts.tv_sec * 1000ULL +
            (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+/*
+ * CAN ID as sent to the server. Extended IDs keep all 29 bits and carry
+ * bit 31, as the DBC writes them. Only standard can0 IDs get CAN0_GPS_MASK.
+ */
+static uint32_t wire_can_id(canid_t raw, int bus0)
+{
+    if (raw & CAN_EFF_FLAG)
+        return (raw & CAN_EFF_MASK) | 0x80000000u;
+
+    uint32_t id = raw & CAN_SFF_MASK;
+    return bus0 ? (id | CAN0_GPS_MASK) : id;
 }
 
 /* ============================================================
@@ -577,8 +625,56 @@ static int default_route_exists(void)
     return 0;
 }
 
+/*
+ * apply_static_network sets CAR_STATIC_IP, the default route via
+ * CAR_STATIC_GW and the resolver on IFACE, once it has carrier. It returns 0
+ * when the address and route are in place.
+ */
+static int apply_static_network(void)
+{
+    printf("[NET] Static %s via %s\n", CAR_STATIC_IP, CAR_STATIC_GW);
+
+    system("ip link set " IFACE " up");
+
+    while (!interface_has_carrier())
+    {
+        printf("[NET] Waiting for Ethernet carrier...\n");
+        sleep(1);
+    }
+
+    system("ip route flush default");
+    system("ip addr flush dev " IFACE);
+    system("ip addr add " CAR_STATIC_IP " dev " IFACE);
+    system("ip route replace default via " CAR_STATIC_GW " dev " IFACE);
+
+    FILE *fp = fopen("/etc/resolv.conf", "w");
+    if (fp)
+    {
+        fprintf(fp, "nameserver %s\nnameserver 8.8.8.8\n", CAR_STATIC_DNS);
+        fclose(fp);
+    }
+
+    if (interface_has_ipv4() && default_route_exists())
+    {
+        printf("[NET] Static address up\n");
+        return 0;
+    }
+
+    printf("[NET] Static address did not come up\n");
+    return -1;
+}
+
 static void renew_dhcp(void)
 {
+    if (CAR_STATIC_IP[0] != '\0')
+    {
+        /* A static car keeps its address; if it will not apply (a typo in
+         * the build), fall back to DHCP rather than stay off the network. */
+        if (apply_static_network() == 0)
+            return;
+        printf("[NET] Falling back to DHCP\n");
+    }
+
     printf("[NET] Renewing DHCP...\n");
 
     system("ip route flush default");
@@ -752,6 +848,261 @@ static int connect_tcp(void)
 }
 
 /* ============================================================
+   RESEND BUFFER AND SENDER THREAD
+   ============================================================ */
+
+#define BATCH_BYTES (sizeof(canpHeader_t) + CANP_MAX_BATCH * sizeof(canpPacket_t))
+
+static void set_video_network_ready(int ready);
+
+typedef struct
+{
+    uint32_t seq;
+    uint32_t len;
+    uint8_t data[BATCH_BYTES];
+} resend_slot_t;
+
+/*
+ * Indexes count batches since start and never wrap back: slot = index % cap.
+ * acked <= sent <= head. [acked, head) are kept; [sent, head) are not sent on
+ * the current connection yet.
+ */
+static resend_slot_t *resend_buf = NULL;
+static uint32_t resend_cap = 0;
+static uint64_t resend_head = 0;
+static uint64_t resend_acked = 0;
+static uint64_t resend_sent = 0;
+static int resend_legacy = 0; /* the server does not acknowledge */
+static pthread_mutex_t resend_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t resend_cond = PTHREAD_COND_INITIALIZER;
+
+static volatile uint64_t stat_resend_dropped = 0; /* batches lost: buffer full */
+static volatile uint64_t stat_resent = 0;         /* batches sent again */
+static volatile uint32_t stat_backlog = 0;        /* batches not yet sent */
+
+static uint64_t hton64(uint64_t v)
+{
+    return ((uint64_t)htonl((uint32_t)v) << 32) | htonl((uint32_t)(v >> 32));
+}
+
+static void resend_init(void)
+{
+    /* Wait on the monotonic clock: NTP steps the wall clock, and a step back
+     * would hold a timed wait until the clock caught up. */
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&resend_cond, &attr);
+    pthread_condattr_destroy(&attr);
+
+    uint32_t cap = RESEND_SLOTS;
+    while (cap >= 256)
+    {
+        resend_buf = calloc(cap, sizeof(resend_slot_t));
+        if (resend_buf)
+            break;
+        cap /= 2;
+    }
+    resend_cap = resend_buf ? cap : 0;
+    printf("[TCP] resend buffer: %u batches (%.1f MB)\n", resend_cap,
+           resend_cap * (double)sizeof(resend_slot_t) / 1e6);
+}
+
+/* Encodes batch and queues it to send; with the buffer full, the oldest batch
+ * still kept is dropped (and counted). */
+static void resend_push(const canpBatch_t *batch)
+{
+    canpHeader_t hdr = {
+        .magic = htonl(CANP_MAGIC),
+        .version = htons(CANP_VERSION),
+        .count = htons(batch->count),
+        .seq = htonl(batch->seq),
+        .timestamp = hton64(batch->timestamp)};
+    uint32_t len = sizeof hdr + batch->count * sizeof batch->packets[0];
+
+    pthread_mutex_lock(&resend_lock);
+    if (resend_head - resend_acked >= resend_cap)
+    {
+        resend_acked++;
+        stat_resend_dropped++;
+        if (resend_sent < resend_acked)
+            resend_sent = resend_acked;
+    }
+    resend_slot_t *slot = &resend_buf[resend_head % resend_cap];
+    slot->seq = batch->seq;
+    slot->len = len;
+    memcpy(slot->data, &hdr, sizeof hdr);
+    memcpy(slot->data + sizeof hdr, batch->packets, len - sizeof hdr);
+    resend_head++;
+    stat_backlog = (uint32_t)(resend_head - resend_sent);
+    pthread_cond_signal(&resend_cond);
+    pthread_mutex_unlock(&resend_lock);
+}
+
+/* Frees every kept batch up to and including seq (seq counts up from 0). */
+static void resend_ack(uint32_t seq)
+{
+    pthread_mutex_lock(&resend_lock);
+    while (resend_acked < resend_sent &&
+           (int32_t)(seq - resend_buf[resend_acked % resend_cap].seq) >= 0)
+        resend_acked++;
+    pthread_mutex_unlock(&resend_lock);
+}
+
+static int send_all(int sock, const uint8_t *p, size_t n)
+{
+    while (n > 0)
+    {
+        ssize_t w = send(sock, p, n, MSG_NOSIGNAL);
+        if (w < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (w == 0)
+            return -1;
+        p += w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+/* Reads whatever acks have arrived, without waiting. Returns -1 when the
+ * server closed the connection. */
+static int read_acks(int sock, uint8_t *acc, int *acc_len, int *got_ack)
+{
+    for (;;)
+    {
+        ssize_t r = recv(sock, acc + *acc_len, 64 - *acc_len, MSG_DONTWAIT);
+        if (r == 0)
+            return -1;
+        if (r < 0)
+            return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? 0 : -1;
+        *acc_len += (int)r;
+        int i = 0;
+        while (*acc_len - i >= 8)
+        {
+            if (memcmp(acc + i, "ACK1", 4) == 0)
+            {
+                uint32_t seq;
+                memcpy(&seq, acc + i + 4, 4);
+                resend_ack(ntohl(seq));
+                *got_ack = 1;
+                i += 8;
+            }
+            else
+            {
+                i++; /* not an ack: resync on the next "ACK1" */
+            }
+        }
+        memmove(acc, acc + i, *acc_len - i);
+        *acc_len -= i;
+    }
+}
+
+/*
+ * The sender owns the connection: it connects (and reconnects, renewing the
+ * network as connect_tcp does), sends queued batches in order, reads acks,
+ * and after a reconnect sends again everything not acknowledged. The packer
+ * in main only queues batches, so a slow or dead link never stops CAN capture.
+ */
+static void *sender_thread(void *arg)
+{
+    (void)arg;
+    int sock = -1;
+    uint8_t acc[64];
+    int acc_len = 0;
+    int got_ack = 0;
+    uint64_t connected_ms = 0;
+    static uint8_t out[BATCH_BYTES];
+
+    for (;;)
+    {
+        if (sock < 0)
+        {
+            set_video_network_ready(0);
+            sock = connect_tcp();
+            acc_len = 0;
+            got_ack = 0;
+            connected_ms = now_us() / 1000; /* monotonic: NTP steps the wall clock */
+            pthread_mutex_lock(&resend_lock);
+            if (resend_sent > resend_acked)
+                stat_resent += resend_sent - resend_acked;
+            resend_sent = resend_acked; /* send again what was not acknowledged */
+            pthread_mutex_unlock(&resend_lock);
+        }
+
+        if (read_acks(sock, acc, &acc_len, &got_ack) < 0)
+        {
+            close(sock);
+            sock = -1;
+            stat_reconnects++;
+            continue;
+        }
+        if (!got_ack && !resend_legacy &&
+            now_us() / 1000 - connected_ms > ACK_LEGACY_AFTER_MS)
+        {
+            pthread_mutex_lock(&resend_lock);
+            int sent_any = resend_sent > resend_acked;
+            pthread_mutex_unlock(&resend_lock);
+            if (sent_any)
+            {
+                resend_legacy = 1;
+                printf("[TCP] server sends no acks: nothing is kept to send again\n");
+            }
+        }
+        if (got_ack && resend_legacy)
+            resend_legacy = 0;
+
+        pthread_mutex_lock(&resend_lock);
+        if (resend_legacy)
+            resend_acked = resend_sent;
+        if (resend_sent == resend_head)
+        {
+            struct timespec until;
+            clock_gettime(CLOCK_MONOTONIC, &until); /* resend_cond waits on it */
+            until.tv_nsec += 50 * 1000000L;
+            if (until.tv_nsec >= 1000000000L)
+            {
+                until.tv_sec++;
+                until.tv_nsec -= 1000000000L;
+            }
+            pthread_cond_timedwait(&resend_cond, &resend_lock, &until);
+            pthread_mutex_unlock(&resend_lock);
+            set_video_network_ready(1);
+            continue;
+        }
+        resend_slot_t *slot = &resend_buf[resend_sent % resend_cap];
+        uint32_t len = slot->len;
+        memcpy(out, slot->data, len);
+        uint64_t index = resend_sent;
+        uint32_t backlog = (uint32_t)(resend_head - resend_sent);
+        pthread_mutex_unlock(&resend_lock);
+
+        /* Hold video while CAN is backed up, so a resend gets the uplink. */
+        set_video_network_ready(backlog < VIDEO_BACKLOG_PAUSE);
+
+        if (send_all(sock, out, len) != 0)
+        {
+            close(sock);
+            sock = -1;
+            stat_reconnects++;
+            continue;
+        }
+
+        pthread_mutex_lock(&resend_lock);
+        if (resend_sent == index)
+            resend_sent++;
+        stat_backlog = (uint32_t)(resend_head - resend_sent);
+        pthread_mutex_unlock(&resend_lock);
+        stat_can_sent += (len - sizeof(canpHeader_t)) / sizeof(canpPacket_t);
+        stat_tcp_sends++;
+    }
+    return NULL;
+}
+
+/* ============================================================
    CAN THREAD
    ============================================================ */
 
@@ -800,17 +1151,19 @@ static void *can_thread(void *arg)
 
                 if (bytes_read > 0)
                 {
-                    uint32_t can_id = frame.can_id & CAN_SFF_MASK;
-
                     /*
-                     * CAN ID 0x000 is generated locally by
+                     * Standard CAN ID 0x000 is generated locally by
                      * timer_can_thread(). Ignore it, but still process
                      * can1 during this same poll iteration.
                      */
-                    if (can_id != 0x000)
+                    int is_timer = !(frame.can_id & CAN_EFF_FLAG) &&
+                                   (frame.can_id & CAN_SFF_MASK) == 0x000;
+
+                    if (!is_timer)
                     {
                         can_packet_t pkt;
-                        pkt.can_id = can_id | CAN0_GPS_MASK;
+                        pkt.rx_ms = current_time_ms();
+                        pkt.can_id = wire_can_id(frame.can_id, 1);
                         pkt.dlc = frame.can_dlc;
                         memcpy(pkt.data, frame.data, 8);
                         pkt.bus = 0;
@@ -828,7 +1181,8 @@ static void *can_thread(void *arg)
                 if (bytes_read > 0)
                 {
                     can_packet_t pkt;
-                    pkt.can_id = frame.can_id & CAN_SFF_MASK;
+                    pkt.rx_ms = current_time_ms();
+                    pkt.can_id = wire_can_id(frame.can_id, 0);
                     pkt.dlc = frame.can_dlc;
                     memcpy(pkt.data, frame.data, 8);
                     pkt.bus = 1;
@@ -1054,6 +1408,7 @@ static void push_can(uint32_t id, const void *data, uint8_t len)
 {
     can_packet_t pkt;
 
+    pkt.rx_ms = current_time_ms();
     pkt.can_id = id | CAN0_GPS_MASK;
     pkt.dlc = len;
     memset(pkt.data, 0, 8);
@@ -1569,6 +1924,9 @@ static void *debug_thread(void *arg)
         printf("FIFO LEVEL: %u\n", fifo_depth());
         printf("OVERWRITES: %llu\n", (unsigned long long)stat_fifo_overwrites);
         printf("RECONNECTS: %llu\n", (unsigned long long)stat_reconnects);
+        printf("BACKLOG: %u batches\n", stat_backlog);
+        printf("RESENT: %llu batches\n", (unsigned long long)stat_resent);
+        printf("RESEND DROPPED: %llu batches\n", (unsigned long long)stat_resend_dropped);
         printf("VIDEO READY: %d\n", get_video_network_ready());
         printf("VIDEO SENT: %llu\n",
                (unsigned long long)stat_video_frames_sent);
@@ -1605,11 +1963,17 @@ int main(void)
     pthread_create(&timer_can_tid, NULL, timer_can_thread, NULL);
 
     /*
-     * stream_can_gps_v3 remains the sole owner of DHCP and TCP recovery.
-     * The video thread is not started until this initial TCP connection
-     * proves that the network path is working.
+     * The sender thread owns DHCP and TCP recovery from here on. Video is
+     * started after NTP, and the sender holds it off while CAN is backed up.
      */
-    int sock = connect_tcp();
+    resend_init();
+    if (resend_cap == 0)
+    {
+        fprintf(stderr, "[TCP] no memory for the resend buffer\n");
+        return 1;
+    }
+    pthread_t sender_tid;
+    pthread_create(&sender_tid, NULL, sender_thread, NULL);
 
     /*
      * Synchronize CLOCK_REALTIME before telemetry timestamps are created.
@@ -1664,6 +2028,8 @@ int main(void)
                 {
                     uint32_t id = raw[i].can_id;
                     uint16_t dt[8] = {0};
+                    uint64_t age = batch.timestamp > raw[i].rx_ms ? batch.timestamp - raw[i].rx_ms : 0;
+                    dt[0] = age > 0xFFFF ? 0xFFFF : (uint16_t)age;   // clamp at ~65 s
 
                     batch.packets[i] = canpMakePacket(
                         id,
@@ -1672,28 +2038,10 @@ int main(void)
                         dt);
                 }
 
-                /*
-                 * Pause UDP before a TCP write that might block. Otherwise
-                 * 720p RTP fills the modem, write() never returns, and the
-                 * server sees CAN die while video keeps flowing.
-                 */
-                if (fifo_depth() >= VIDEO_FIFO_PAUSE_DEPTH)
-                    set_video_network_ready(0);
-
-                if (canpWriteBatch(sock, &batch) <= 0)
-                {
-                    set_video_network_ready(0);
-                    close(sock);
-                    sock = connect_tcp();
-                    set_video_network_ready(1);
-                }
-                else
-                {
-                    stat_can_sent += count;
-                    stat_tcp_sends++;
-                    last_flush = now;
-                    set_video_network_ready(fifo_depth() < VIDEO_FIFO_PAUSE_DEPTH);
-                }
+                /* The sender thread sends it, and again after a dropout
+                 * until the server acknowledges it. */
+                resend_push(&batch);
+                last_flush = now;
             }
         }
     }

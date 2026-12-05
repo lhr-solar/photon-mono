@@ -16,6 +16,8 @@
 // clang-format off
 #include <windows.h>
 #include <psapi.h>
+#include <fcntl.h>
+#include <io.h>
 // clang-format on
 #else
 #include <sys/resource.h>
@@ -71,10 +73,147 @@ void usage(const char* argv0) {
                  "                      engine returns for [MS-W, MS+W] as TSV, for checking an\n"
                  "                      exported file against Store::query()\n"
                  "  --probe-window MS   half-width for --probe (default 500)\n"
+                 "  --dump              instead of exporting, write the raw L0 samples of the\n"
+                 "                      selected signals to stdout as one binary stream, for\n"
+                 "                      photon-server import-tsdb\n"
                  "\n"
                  "  Range is inclusive on both ends. Rollup buckets are included when their\n"
                  "  slot interval intersects the window, so edge buckets may extend past it.\n",
                  argv0, argv0, argv0);
+}
+
+// --dump: a session's raw L0 samples as one binary stream, for
+// `photon-server import-tsdb`. Little-endian:
+//   "PTD1"
+//   u16+bytes session id, u16+bytes dbc label, u64 min ms, u64 max ms
+//   u32 signal count, then per signal:
+//     u32 id, u8 value type (0 int, 1 float, 2 double), u8 bits, u8 signed,
+//     f64 factor, f64 offset, u16+bytes message, u16+bytes name
+//   rows, ordered by time (then signal id): u32 id, u64 t ms, i64 raw, f64 value
+//   u32 0xFFFFFFFF ends the stream.
+// The rows are read one window at a time and sorted in memory, so the peak is
+// one window of samples however long the session is.
+class DumpOut {
+public:
+    explicit DumpOut(std::FILE* f) : f_(f) {}
+    void u8(std::uint8_t v) { put(&v, 1); }
+    void u16(std::uint16_t v) { put(&v, 2); }
+    void u32(std::uint32_t v) { put(&v, 4); }
+    void u64(std::uint64_t v) { put(&v, 8); }
+    void f64(double v) { put(&v, 8); }
+    void str(const std::string& s) {
+        const auto n = static_cast<std::uint16_t>(std::min<std::size_t>(s.size(), 0xFFFF));
+        u16(n);
+        put(s.data(), n);
+    }
+    void magic(const char* m) { put(m, 4); }
+    bool ok() const { return ok_; }
+
+private:
+    void put(const void* p, std::size_t n) {
+        if (ok_ && n > 0 && std::fwrite(p, 1, n, f_) != n) {
+            ok_ = false;
+        }
+    }
+    std::FILE* f_;
+    bool ok_ = true;
+};
+
+struct DumpRow {
+    std::uint32_t id;
+    std::uint64_t t;
+    std::int64_t raw;
+    double value;
+};
+
+class DumpCollect : public photon::pexport::RowSink {
+public:
+    std::vector<DumpRow> rows;
+    std::uint64_t notRaw = 0;  // rollup rows: L0 was dropped for that signal
+    bool row(const photon::pexport::ExportRow& r) override {
+        if (!r.hasValue || r.level != 0) {
+            ++notRaw;
+            return true;
+        }
+        rows.push_back(DumpRow{r.signalId, r.tMs, r.raw, r.value});
+        return true;
+    }
+};
+
+int dumpSession(const photon::tsdb::Store& store, const std::vector<std::uint32_t>& ids, std::uint64_t fromMs,
+                std::uint64_t toMs, std::uint64_t windowMs) {
+#if defined(_WIN32)
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    std::setvbuf(stdout, nullptr, _IOFBF, 1 << 20);
+    DumpOut out(stdout);
+    const auto& man = store.manifest();
+    out.magic("PTD1");
+    out.str(man.id);
+    out.str(man.dbcLabel);
+    out.u64(fromMs);
+    out.u64(toMs);
+    out.u32(static_cast<std::uint32_t>(ids.size()));
+    for (const auto id : ids) {
+        const auto* info = store.signal(id);
+        out.u32(id);
+        std::uint8_t kind = 0;
+        if (info != nullptr && info->valueType == photon::dbc::ValueType::Float) {
+            kind = 1;
+        } else if (info != nullptr && info->valueType == photon::dbc::ValueType::Double) {
+            kind = 2;
+        }
+        out.u8(kind);
+        out.u8(info != nullptr ? static_cast<std::uint8_t>(info->bits) : 0);
+        out.u8(info != nullptr && info->isSigned ? 1 : 0);
+        out.f64(info != nullptr ? info->factor : 1.0);
+        out.f64(info != nullptr ? info->offset : 0.0);
+        out.str(info != nullptr ? info->message : std::string());
+        out.str(info != nullptr ? info->name : std::string());
+    }
+    std::uint64_t total = 0;
+    std::uint64_t notRaw = 0;
+    for (std::uint64_t a = fromMs; a <= toMs;) {
+        // Windows are [a, b] inclusive and do not overlap.
+        const std::uint64_t b = (toMs - a < windowMs) ? toMs : a + windowMs - 1;
+        photon::pexport::Request req;
+        req.fromMs = a;
+        req.toMs = b;
+        req.signalIds = ids;
+        req.level = 0;
+        DumpCollect sink;
+        const auto rep = photon::pexport::exportRange(store, req, sink);
+        if (!rep.ok) {
+            std::fprintf(stderr, "[photon-export] dump %s: %s\n", man.id.c_str(), rep.error.c_str());
+            return 1;
+        }
+        notRaw += sink.notRaw;
+        // Stable: samples of one signal at the same ms keep their order, which is
+        // the order their frames arrived in, so the importer can pair them up again.
+        std::stable_sort(sink.rows.begin(), sink.rows.end(), [](const DumpRow& x, const DumpRow& y) {
+            return x.t != y.t ? x.t < y.t : x.id < y.id;
+        });
+        for (const auto& r : sink.rows) {
+            out.u32(r.id);
+            out.u64(r.t);
+            out.u64(static_cast<std::uint64_t>(r.raw));
+            out.f64(r.value);
+        }
+        total += sink.rows.size();
+        if (!out.ok()) {
+            std::fprintf(stderr, "[photon-export] dump %s: write failed\n", man.id.c_str());
+            return 1;
+        }
+        if (b == toMs) {
+            break;
+        }
+        a = b + 1;
+    }
+    out.u32(0xFFFFFFFFu);
+    std::fflush(stdout);
+    std::fprintf(stderr, "[photon-export] dump %s: %llu samples, %llu rollup-only points skipped\n",
+                 man.id.c_str(), static_cast<unsigned long long>(total), static_cast<unsigned long long>(notRaw));
+    return out.ok() ? 0 : 1;
 }
 
 std::vector<std::string> splitCommas(const std::string& s) {
@@ -337,6 +476,7 @@ int main(int argc, char** argv) {
     int level = -1;
     std::uint32_t maxPoints = 2000;
     bool haveProbe = false;
+    bool doDump = false;
     std::uint64_t probeMs = 0;
     std::uint64_t probeWindowMs = 500;
     photon::pq::WriterOptions writerOpts;
@@ -409,6 +549,8 @@ int main(int argc, char** argv) {
                 return 2;
             }
             haveProbe = true;
+        } else if (arg == "--dump") {
+            doDump = true;
         } else if (arg == "--probe-window") {
             if (!needU64(probeWindowMs)) {
                 return 2;
@@ -477,7 +619,7 @@ int main(int argc, char** argv) {
     if (doListSignals) {
         return listSignals(store);
     }
-    if (outArg.empty() && !haveProbe) {
+    if (outArg.empty() && !haveProbe && !doDump) {
         usage(argv[0]);
         return 2;
     }
@@ -536,6 +678,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[photon-export] --from %llu is after --to %llu\n",
                      static_cast<unsigned long long>(fromMs), static_cast<unsigned long long>(toMs));
         return 2;
+    }
+
+    if (doDump) {
+        return dumpSession(store, ids, fromMs, toMs, 60 * 1000);
     }
 
     if (haveProbe) {

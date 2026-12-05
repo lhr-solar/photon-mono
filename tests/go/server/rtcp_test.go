@@ -1,16 +1,11 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"encoding/binary"
 	"encoding/json"
-	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 // buildSenderReport assembles a minimal RTCP SR (RFC 3550 §6.4.1).
@@ -140,8 +135,9 @@ func TestRTPClockMapsSenderTimeNotReceiveTime(t *testing.T) {
 		t.Fatalf("stale fallback gave %d, want the receive time %d", ms, staleRecv)
 	}
 	// One millisecond inside the window is still trusted, so the boundary is a
-	// real boundary rather than an always-stale or never-stale check.
-	if _, p := clock.WallMs(srRtp+90000, srWall+40+rtcpStaleMs); p != clockProvRTCP {
+	// real boundary rather than an always-stale or never-stale check. The packet's
+	// RTP time matches when it arrives (otherwise it looks like a new stream).
+	if _, p := clock.WallMs(srRtp+uint32(rtcpStaleMs)*90, srWall+40+rtcpStaleMs); p != clockProvRTCP {
 		t.Fatalf("a report exactly at the staleness limit must still map, got prov %d", p)
 	}
 }
@@ -379,277 +375,28 @@ func TestClockBackfillRestampsReceiveStampedHead(t *testing.T) {
 		t.Fatalf("the backfill did not survive a restart: %+v", after)
 	}
 
-	res := reopened.Locate(0, srWall+50, 0)
-	if !res.Found {
-		t.Fatal("locate must find the backfilled GOP")
-	}
-	if res.ClockProv != clockProvRTCP {
-		t.Fatalf("locate reports provenance %d for a backfilled GOP, want rtcp (%d)",
-			res.ClockProv, clockProvRTCP)
-	}
-	// The residual is sender time minus receive time: the delay the mapping
-	// removed. §8.5 item 4 asks for it to be recorded rather than assumed.
-	if res.ResidualMs != -int64(delay) {
-		t.Fatalf("residual %d ms, want %d (mapped minus receive)", res.ResidualMs, -int64(delay))
-	}
 }
 
-func TestReplayStopsAtEndMs(t *testing.T) {
-	dir := t.TempDir()
-	store, err := OpenVideoStore(dir)
-	if err != nil {
-		t.Fatalf("open: %v", err)
+// A camera that restarts sends a new stream with an unrelated RTP timestamp base.
+// Its packets must not be mapped with the old stream's sender report (which put
+// them hours off); they fall back to receive time until the new report arrives.
+// A sender whose clock is simply off by more than the jump limit keeps RTCP
+// timing, because the check compares offsets.
+func TestRTPClockNewStreamFallsBackUntilItsSenderReport(t *testing.T) {
+	c := NewRTPClock()
+	const now = uint64(1_800_000_000_000)
+	// The car's clock runs 90 s ahead of ours; that is not a new stream.
+	c.ApplySR(now+90_000, 1000, now)
+	if ms, prov := c.WallMs(1000+90*500, now+500); prov != clockProvRTCP || ms != now+90_500 {
+		t.Fatalf("same stream: %d (%d), want %d via RTCP", ms, prov, now+90_500)
 	}
-	defer store.Close()
-
-	mustAppend(t, store, annexBNAL(nalTypeSPS, 0x42), 1000)
-	mustAppend(t, store, annexBNAL(nalTypePPS, 0x68), 1000)
-	for i := 0; i < 10; i++ {
-		ts := uint64(1000 + i*100)
-		if i%5 == 0 {
-			mustAppend(t, store, annexBNAL(nalTypeIDR, byte(i)), ts)
-		} else {
-			mustAppend(t, store, annexBNAL(1, byte(i)), ts)
-		}
+	// New stream: random base far from the old one.
+	if ms, prov := c.WallMs(3_000_000_000, now+1000); prov != clockProvReceive || ms != now+1000 {
+		t.Fatalf("new stream: %d (%d), want receive time %d", ms, prov, now+1000)
 	}
-
-	// Drive the real server handler over a pipe rather than a second copy of
-	// its loop, so this exercises writeVideoReplay itself.
-	all := serveAndDrain(t, store, VideoRequestExt{Mode: VideoModeReplay, StartTimeMs: 1000})
-	bounded := serveAndDrain(t, store, VideoRequestExt{
-		Mode: VideoModeReplayRange, StartTimeMs: 1000, EndTimeMs: 1300,
-	})
-
-	if len(bounded) >= len(all) {
-		t.Fatalf("a bounded replay returned %d media frames and an unbounded one %d; endTimeMs is "+
-			"not stopping the stream", len(bounded), len(all))
-	}
-	if len(bounded) == 0 {
-		t.Fatal("a bounded replay returned nothing")
-	}
-	for _, ts := range bounded {
-		if ts > 1300 {
-			t.Fatalf("bounded replay emitted a frame at %d, past endTimeMs 1300", ts)
-		}
-	}
-	if bounded[len(bounded)-1] != 1300 {
-		t.Fatalf("bounded replay ended at %d, want 1300 (the last frame at or before B)",
-			bounded[len(bounded)-1])
-	}
-}
-
-// serveAndDrain runs serveVideoClient against a pipe and returns the media
-// frame timestamps it wrote.
-func serveAndDrain(t *testing.T, store *VideoStore, req VideoRequestExt) []uint64 {
-	t.Helper()
-	client, server := net.Pipe()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go serveVideoClient(ctx, server, store)
-
-	if err := EncodeVideoRequestExt(client, req); err != nil {
-		t.Fatalf("write request: %v", err)
-	}
-	var out []uint64
-	for {
-		_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
-		frame, err := DecodeVideoFrame(client)
-		if err != nil {
-			_ = client.Close()
-			return out
-		}
-		if frame.Flags&VideoFlagConfig == 0 {
-			out = append(out, frame.TimestampMs)
-		}
-	}
-}
-
-// The locate and range modes have to work over the wire, not just as store
-// methods: a handler that never dispatches them delivers nothing.
-func TestServeVideoClientLocateAndRange(t *testing.T) {
-	dir := t.TempDir()
-	store, err := OpenVideoStore(dir)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer store.Close()
-
-	mustAppend(t, store, annexBNAL(nalTypeSPS, 0x42, 0x00, 0x0a), 300_000)
-	mustAppend(t, store, annexBNAL(nalTypePPS, 0xce, 0x38), 300_000)
-	for g := 0; g < 3; g++ {
-		startMs := uint64(300_000 + g*2000)
-		mustAppend(t, store, annexBNAL(nalTypeIDR, byte(g), 0x77), startMs)
-		for k := 1; k < 8; k++ {
-			mustAppend(t, store, annexBNAL(1, byte(g), byte(k)), startMs+uint64(k)*33)
-		}
-	}
-
-	// video_locate over the wire.
-	client, server := net.Pipe()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go serveVideoClient(ctx, server, store)
-	if err := EncodeVideoRequestExt(client, VideoRequestExt{
-		Mode: VideoModeLocate, StartTimeMs: 302_100, StreamID: 0, Prefetch: 2,
-	}); err != nil {
-		t.Fatalf("write locate: %v", err)
-	}
-	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
-	var lenBuf [4]byte
-	if _, err := io.ReadFull(client, lenBuf[:]); err != nil {
-		t.Fatalf("read locate length: %v", err)
-	}
-	payload := make([]byte, binary.BigEndian.Uint32(lenBuf[:]))
-	if _, err := io.ReadFull(client, payload); err != nil {
-		t.Fatalf("read locate payload: %v", err)
-	}
-	_ = client.Close()
-
-	// Layout is documented on EncodeVideoLocateReply. Parsed by offset here so
-	// a change to the wire format fails this test rather than only the C++ side.
-	if payload[0] != videoLocateStatusOK {
-		t.Fatalf("locate status %d, want OK", payload[0])
-	}
-	off := 1
-	clockOffset := int64(binary.BigEndian.Uint64(payload[off : off+8]))
-	off += 8
-	prov := payload[off]
-	off++
-	residual := int64(binary.BigEndian.Uint64(payload[off : off+8]))
-	off += 8
-	totalRows := binary.BigEndian.Uint32(payload[off : off+4])
-	off += 4
-	off += 16 // minMs, maxMs
-	spsLen := int(binary.BigEndian.Uint16(payload[off : off+2]))
-	off += 2
-	sps := payload[off : off+spsLen]
-	off += spsLen
-	ppsLen := int(binary.BigEndian.Uint16(payload[off : off+2]))
-	off += 2
-	off += ppsLen
-	rowCount := int(binary.BigEndian.Uint16(payload[off : off+2]))
-	off += 2
-	rows := make([]GopRow, rowCount)
-	for i := 0; i < rowCount; i++ {
-		rows[i] = decodeGopRow(payload[off : off+vptRowSize])
-		off += vptRowSize
-	}
-	covCount := int(binary.BigEndian.Uint16(payload[off : off+2]))
-	off += 2
-	off += covCount * 20
-	if off != len(payload) {
-		t.Fatalf("locate reply has %d trailing bytes; the layout does not match", len(payload)-off)
-	}
-
-	if clockOffset != 0 || prov != clockProvReceive {
-		t.Fatalf("with no clock attached, offset must be 0 and provenance receive; got %d / %d",
-			clockOffset, prov)
-	}
-	if residual != 0 {
-		t.Fatalf("residual %d, want 0 when the wall clock is the receive time", residual)
-	}
-	if totalRows != 3 {
-		t.Fatalf("totalRows %d, want 3", totalRows)
-	}
-	if rowCount != 2 {
-		t.Fatalf("rowCount %d, want 2 (entry + 1 remaining prefetch GOP)", rowCount)
-	}
-	if rows[0].StartMs != 302_000 {
-		t.Fatalf("entry startMs %d, want 302000", rows[0].StartMs)
-	}
-	if rows[1].StartMs != 304_000 {
-		t.Fatalf("prefetch startMs %d, want 304000", rows[1].StartMs)
-	}
-	if covCount != 1 {
-		t.Fatalf("coverage rows %d, want 1 (single segment)", covCount)
-	}
-	if nalTypeOfAnnexB(sps) != nalTypeSPS {
-		t.Fatalf("locate reply SPS is NAL type %d", nalTypeOfAnnexB(sps))
-	}
-
-	// Byte-range read over the wire, using the pointer the locate just gave us.
-	rangeClient, rangeServer := net.Pipe()
-	go serveVideoClient(ctx, rangeServer, store)
-	if err := EncodeVideoRequestExt(rangeClient, VideoRequestExt{
-		Mode:      VideoModeRange,
-		SegmentID: rows[0].SegmentID,
-		Offset:    rows[0].ByteOffset,
-		Length:    rows[0].ByteLength,
-	}); err != nil {
-		t.Fatalf("write range: %v", err)
-	}
-	_ = rangeClient.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := io.ReadFull(rangeClient, lenBuf[:]); err != nil {
-		t.Fatalf("read range length: %v", err)
-	}
-	span := make([]byte, binary.BigEndian.Uint32(lenBuf[:]))
-	if _, err := io.ReadFull(rangeClient, span); err != nil {
-		t.Fatalf("read range payload: %v", err)
-	}
-	_ = rangeClient.Close()
-
-	if len(span) != int(rows[0].ByteLength) {
-		t.Fatalf("range read returned %d bytes, want %d", len(span), rows[0].ByteLength)
-	}
-	if nalTypeOfAnnexB(span) != nalTypeIDR {
-		t.Fatalf("the entry GOP's range starts with NAL type %d, want IDR (%d): a decoder fed this "+
-			"could not start", nalTypeOfAnnexB(span), nalTypeIDR)
-	}
-	if got := len(splitAnnexB(span)); got != int(rows[0].NalCount) {
-		t.Fatalf("range holds %d NALs but the row claims %d", got, rows[0].NalCount)
-	}
-	// GOP 1's IDR carries a distinguishing first byte; it must not be in here.
-	if bytes.Contains(span, annexBNAL(nalTypeIDR, 2, 0x77)) {
-		t.Fatal("the range overruns into a later GOP")
-	}
-}
-
-func TestVideoRequestExtKeepsNineByteModesIntact(t *testing.T) {
-	// Old clients write exactly 9 bytes for live and replay. Growing the header
-	// must not change that (§8.2).
-	for _, mode := range []uint8{VideoModeLive, VideoModeReplay} {
-		var buf []byte
-		buf = append(buf, mode)
-		var ts [8]byte
-		binary.BigEndian.PutUint64(ts[:], 1784843212345)
-		buf = append(buf, ts[:]...)
-		if len(buf) != videoRequestBytes {
-			t.Fatalf("mode %d header is %d bytes, want %d", mode, len(buf), videoRequestBytes)
-		}
-		// Trailing sentinel bytes stand in for whatever comes next on the
-		// socket. Consuming any of them means an old 9-byte client's stream
-		// would be misread, which is the compatibility this asserts.
-		const sentinel = 4
-		r := bytes.NewReader(append(append([]byte(nil), buf...), bytes.Repeat([]byte{0x5a}, sentinel)...))
-		req, err := DecodeVideoRequestExt(r)
-		if err != nil {
-			t.Fatalf("mode %d decode: %v", mode, err)
-		}
-		if req.Mode != mode || req.StartTimeMs != 1784843212345 {
-			t.Fatalf("mode %d decoded %+v", mode, req)
-		}
-		if n := r.Len(); n != sentinel {
-			t.Fatalf("mode %d consumed %d bytes, want exactly %d: an old 9-byte client's header must "+
-				"not grow", mode, videoRequestBytes+sentinel-n, videoRequestBytes)
-		}
-	}
-
-	cases := []VideoRequestExt{
-		{Mode: VideoModeReplayRange, StartTimeMs: 1000, EndTimeMs: 5000},
-		{Mode: VideoModeLocate, StartTimeMs: 1784843212345, StreamID: 2, Prefetch: 4},
-		{Mode: VideoModeRange, SegmentID: 1412, Offset: 8419328, Length: 41216},
-	}
-	for _, want := range cases {
-		var buf bytes.Buffer
-		if err := EncodeVideoRequestExt(&buf, want); err != nil {
-			t.Fatalf("encode mode %d: %v", want.Mode, err)
-		}
-		got, err := DecodeVideoRequestExt(&buf)
-		if err != nil {
-			t.Fatalf("decode mode %d: %v", want.Mode, err)
-		}
-		if got != want {
-			t.Fatalf("mode %d round trip:\n got %+v\nwant %+v", want.Mode, got, want)
-		}
+	// Its own sender report restores RTCP timing.
+	c.ApplySR(now+92_000, 3_000_000_000, now+2000)
+	if ms, prov := c.WallMs(3_000_000_000+90*100, now+2100); prov != clockProvRTCP || ms != now+92_100 {
+		t.Fatalf("after the new report: %d (%d), want %d via RTCP", ms, prov, now+92_100)
 	}
 }

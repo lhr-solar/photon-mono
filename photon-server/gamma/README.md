@@ -37,8 +37,8 @@ the SQL dialect. Query results go to your agent's model provider.
 
 photon-server forwards `/mcp` and the sign-in paths (`/authorize`, `/token`, `/register`,
 `/consent`, `/auth/callback`, `/.well-known/…`) to `127.0.0.1:9100`, or to
-`PHOTON_MCP_URL`. Those paths skip the console password; database-mcp checks every MCP
-request itself.
+`PHOTON_MCP_URL`. The MCP server handles Google sign-in and checks the configured allowlist
+on each request.
 
 `PHOTON_MCP_ALLOWED` lists Google accounts (`name@gmail.com`) and whole domains
 (`@utexas.edu`). It is checked on every request, so removing someone takes effect once

@@ -51,22 +51,26 @@ struct ViewCell {
     bool yUser = false;
     double yUserLo = 0.0;
     double yUserHi = 0.0;
+    double yUserRightLo = 0.0;
+    double yUserRightHi = 0.0;
     double yFitLo = 0.0;
     double yFitHi = 0.0;
+    double yFitRightLo = 0.0;
+    double yFitRightHi = 0.0;
     bool rangeActive = false;
     bool rangeDragging = false;
     double rangeA = 0.0;
     double rangeB = 0.0;
     std::vector<ViewSignal> sources;
     bool dualY = false;
-    // Analysis workbook v2. Empty is omitted on save. Plots v1 ignores this field.
+    // Shared analysis metadata. Empty is omitted on save.
     std::string derivedChannelId;
 };
 
-inline constexpr int kGridCols = 12;
-inline constexpr float kGridRowH = 160.0f;
-inline constexpr int kDefaultCellW = 6;
-inline constexpr int kDefaultCellH = 2;
+inline constexpr int kGridCols = 24;
+inline constexpr float kGridRowH = 24.0f;
+inline constexpr int kDefaultCellW = 12;
+inline constexpr int kDefaultCellH = 14;
 
 struct CustomView {
     std::string id = "view-1";
@@ -74,12 +78,12 @@ struct CustomView {
     int columns = kGridCols;
     float rowHeight = kGridRowH;
     float gap = 10.0f;
-    bool locked = false;
+    bool locked = false;  // true: the cards cannot be moved or resized
     std::vector<ViewCell> cells;
 };
 
 struct CustomViewDocument {
-    int schemaVersion = 1;
+    int schemaVersion = 2;
     std::string id = "custom-views";
     std::string name = "Custom Views";
     int active = 0;

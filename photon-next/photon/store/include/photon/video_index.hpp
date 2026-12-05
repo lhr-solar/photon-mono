@@ -338,6 +338,13 @@ public:
     // only position a decoder can be (re-)entered at.
     std::ptrdiff_t keyframeAtOrBefore(std::uint64_t videoMs) const;
 
+    // True when videoMs falls between two buffered pictures at least minHoleMs
+    // apart: frames lost on the camera link, where playback holds the last
+    // picture. fromMs and toMs are the pictures either side. Config NALs (SPS,
+    // PPS) are not pictures.
+    bool pictureHoleAt(std::uint64_t videoMs, std::uint64_t minHoleMs, std::uint64_t& fromMs,
+                       std::uint64_t& toMs) const;
+
     std::uint64_t oldestMs() const { return nals_.empty() ? 0 : nals_.front().videoMs; }
     std::uint64_t newestMs() const { return nals_.empty() ? 0 : nals_.back().videoMs; }
     std::uint64_t nextSeq() const { return nextSeq_; }

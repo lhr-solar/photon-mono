@@ -57,6 +57,8 @@ inline double wheelSpeedMps(double rpm) {
 struct ScalarDef {
     const char* role = "";
     const char* label = "";
+    // "Message.Signal", or several separated by '|': first one present in
+    // the loaded DBC wins (lets one role span car generations).
     const char* signal = "";
     const char* unitHint = "";
     std::uint32_t syntheticId = 0;
@@ -86,6 +88,7 @@ struct ResolvedScalar {
     const ScalarDef* def = nullptr;
     std::uint32_t id = 0;
     bool mapped = false;
+    std::string key;  // the "Message.Signal" that resolved (empty if none)
     std::string unit;
     double catalogMin = 0.0;
     double catalogMax = 0.0;

@@ -5,7 +5,7 @@ Safe to rerun: each step checks first and skips what is already there.
   photon setup client            CMake, Ninja, clang, Git (and SDL2 on Linux)
   photon setup client --ui web   the same, plus the pinned emsdk
   photon setup station           server and client with the web page
-  photon setup ... --pcan        the PEAK PCAN driver (Windows), for photon client pcan
+  photon setup ... --pcan        the PEAK PCAN driver (Windows)
   photon setup ... --build       then run photon build with the same words
 
 Windows installs with winget, macOS with Homebrew and the Xcode Command Line Tools,

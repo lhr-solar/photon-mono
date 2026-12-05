@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <bits/types/struct_iovec.h>
+#include <sys/uio.h> /* struct iovec, on glibc and musl alike */
 
 #define CANP_MAGIC     0x43414E31u  /* "CAN1" */
 #define CANP_VERSION   3u

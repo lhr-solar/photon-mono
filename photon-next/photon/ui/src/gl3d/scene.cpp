@@ -112,6 +112,9 @@ void photon_maps3d_interactive(int on);
 #endif
 namespace photon::ui {
 namespace {
+int gMapsPresentedFrame = -1;
+}
+namespace {
 
 struct Pose {
     float steerDeg = 0.0f;
@@ -143,6 +146,10 @@ enum class CarSlot : int { NewDyn = 0, NewCar = 1 };
 
 constexpr const char* kCarLabels[] = {"Dynamics car (new_dyn)", "Display car (newCar)"};
 constexpr const char* kCarUrls[] = {"models/new_dyn.glb", "models/newCar.glb"};
+// The car model is being replaced; until then no car model is fetched (newCar.glb
+// was 31 MB, loaded by the 3D scene and the map alike). The scene and the map
+// draw without a car.
+constexpr bool kCarModelsEnabled = false;
 constexpr const char* kCarNames[] = {"new_dyn.glb", "newCar.glb"};
 constexpr const char* kTrackUrl = "models/s26_simple_track.glb";
 
@@ -424,7 +431,7 @@ private:
     int lastDraws_ = 0;
     float modelRadius_ = 0.0f;
     float framedDistance_ = 0.0f;
-    char loadStatus_[128]{"loading newCar.glb"};
+    char loadStatus_[128]{"no car model"};
 
     const gl3d::LoadedModel& activeModel() const {
         if (displayed_ >= 0 && displayed_ < 2 && cars_[displayed_].ready) {
@@ -472,6 +479,10 @@ private:
             return;
         }
         if (cars_[i].ready || cars_[i].loading) {
+            return;
+        }
+        if (!kCarModelsEnabled) {
+            std::snprintf(loadStatus_, sizeof(loadStatus_), "no car model");
             return;
         }
         cars_[i].loading = true;
@@ -560,9 +571,8 @@ private:
                                 (rpmFr.mapped && rpmFr.have) || (suspFl.mapped && suspFl.have) ||
                                 (suspFr.mapped && suspFr.have) || (suspRr.mapped && suspRr.have) ||
                                 (speed.mapped && speed.have);
-        const bool liveSource = arena.source == ctrl::SourceKind::LogReplay ||
-                                arena.source == ctrl::SourceKind::DaqTcp ||
-                                arena.source == ctrl::SourceKind::Pcan;
+        // Connected to the server is the live source now.
+        const bool liveSource = arena.server.helloOk;
         // A catalog pin is the log. Do not keep the sine-wave car running
         // beside history tiles.
         synthetic_ = !arena.catalogPinned() && !mappedLive && !liveSource;
@@ -689,17 +699,6 @@ void drawHud(ImVec2 origin, ImVec2 size) {
     draw->AddRectFilled(ImVec2(p.x - 8.0f, p.y - 4.0f), ImVec2(p.x + ts.x + 8.0f, p.y + ts.y + 4.0f),
                         theme::u32(theme::withAlpha(theme::card(), 0.82f)), 6.0f);
     draw->AddText(p, theme::u32(theme::primary()), line);
-    char gps[80];
-    if (gMaps.haveFix) {
-        std::snprintf(gps, sizeof(gps), "GPS  %0.6f  %0.6f", gMaps.lastLat, gMaps.lastLon);
-    } else {
-        std::snprintf(gps, sizeof(gps), "No GPS fix");
-    }
-    const ImVec2 gs = ImGui::CalcTextSize(gps);
-    const ImVec2 gp(origin.x + theme::kHudInset, origin.y + size.y - gs.y - theme::kHudInset);
-    draw->AddRectFilled(ImVec2(gp.x - 6.0f, gp.y - 3.0f), ImVec2(gp.x + gs.x + 6.0f, gp.y + gs.y + 3.0f),
-                        theme::u32(theme::withAlpha(theme::card(), 0.82f)), 6.0f);
-    draw->AddText(gp, theme::u32(gMaps.haveFix ? theme::success() : theme::warning()), gps);
     if (runtime().loading()) {
         const ImVec2 w = ImGui::CalcTextSize(runtime().loadStatus());
         const ImVec2 lp(origin.x + theme::kHudInset, origin.y + theme::kHudInset);
@@ -822,7 +821,7 @@ void drawScene3DView(ClientArena& arena, ImVec2 size, bool overlay, bool hostMap
         return;
     }
     // Parsing newCar.glb on the first frame blocked the WS hello for ~40s.
-    if (!arena.haveActiveSource) {
+    if (!arena.server.helloOk) {
         ImGui::BeginChild("gl3d-wait", size, ImGuiChildFlags_None);
         ImGui::TextColored(theme::mutedFg(), "Connecting…");
         ImGui::EndChild();
@@ -919,8 +918,8 @@ void drawScene3DView(ClientArena& arena, ImVec2 size, bool overlay, bool hostMap
                     !(tileLat == 0.0 && tileLon == 0.0)) {
                     return true;
                 }
-                const auto span = arena.tiles().sessionMaxMs() > arena.tiles().sessionMinMs()
-                                      ? arena.tiles().sessionMaxMs() - arena.tiles().sessionMinMs()
+                const auto span = arena.tiles().runMaxMs() > arena.tiles().runMinMs()
+                                      ? arena.tiles().runMaxMs() - arena.tiles().runMinMs()
                                       : 600000ull;
                 if (arena.tiles().sampleNear(latSlot->id, cursor, tileLat, span) &&
                     arena.tiles().sampleNear(lonSlot->id, cursor, tileLon, span) &&
@@ -1049,7 +1048,7 @@ void drawScene3DView(ClientArena& arena, ImVec2 size, bool overlay, bool hostMap
             sStartLon = useLon;
             std::fprintf(stderr, "[maps] start %.6f %.6f haveFix=%d\n", useLat, useLon, gMaps.haveFix ? 1 : 0);
             std::fflush(stderr);
-            photon_maps3d_start(useLat, useLon, kCarUrls[car]);
+            photon_maps3d_start(useLat, useLon, kCarModelsEnabled ? kCarUrls[car] : "");
         }
     } else {
         sCar = -1;
@@ -1073,6 +1072,7 @@ void drawScene3DView(ClientArena& arena, ImVec2 size, bool overlay, bool hostMap
                                static_cast<double>(gMaps.scale), static_cast<double>(gMaps.range),
                                gMaps.viewMode == 1 ? 0.0 : static_cast<double>(gMaps.tilt), gMaps.follow ? 1 : 0);
             photon_maps3d_show(1);
+            gMapsPresentedFrame = ImGui::GetFrameCount();
         }
     } else {
         if (!wantMaps) {
@@ -1114,6 +1114,10 @@ bool gMapsHoldOff = false;
 }
 
 void hideMaps3d() { photon_maps3d_show(0); }
+
+void finishMaps3dFrame() {
+    if (gMapsPresentedFrame != ImGui::GetFrameCount()) hideMaps3d();
+}
 
 void setMapsOverlayHoldOff(bool on) {
     gMapsHoldOff = on;

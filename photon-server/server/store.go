@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
-	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -16,32 +17,23 @@ import (
 type MessageID uint64
 
 const (
-	frameHeaderBytes      = 24
-	frameMagic            = uint32(0x56534431)
-	storeInspectBytes     = 20 + 64*29
-	segmentSize           = 256 * 1024 * 1024
-	hotTailBytes          = 32 * 1024 * 1024
-	diskHighWatermarkByte = 8 * 1024 * 1024 * 1024
+	frameHeaderBytes  = 24
+	frameMagic        = uint32(0x56534431)
+	storeInspectBytes = 20 + 64*29
+)
+
+// These sizes are variables so that tests can use small ones.
+var (
+	// segmentSize is the most a chunk holds before it is sealed. A record that
+	// is bigger still gets a chunk of its own.
+	segmentSize int64 = 32 << 20
+	// hotTailBytes is how much of the newest payloads stays in memory.
+	hotTailBytes int64 = 8 << 20
 )
 
 type Message struct {
 	ID      MessageID
 	Payload []byte
-}
-
-type messageLocation struct {
-	segmentID MessageID
-	offset    int64
-	size      int64
-}
-
-type segmentInfo struct {
-	path     string
-	minID    MessageID
-	maxID    MessageID
-	size     int64
-	active   bool
-	readFile *os.File
 }
 
 type StoreStats struct {
@@ -68,52 +60,103 @@ type StoreSnapshot struct {
 	Recent []StoreRecord
 }
 
+// StreamStore keeps every message the server receives, in run folders under
+// segments/ (see store_run.go). Message IDs run on across runs.
 type StreamStore struct {
 	mu   sync.Mutex
 	cond *sync.Cond
 
 	segmentsDir string
+	runID       string // the run this server writes
 	closed      bool
 
-	nextID          MessageID
-	oldestID        MessageID
-	activeSegmentID MessageID
-	activeFile      *os.File
-	activeOffset    int64
+	nextID   MessageID
+	oldestID MessageID
 
-	index    map[MessageID]messageLocation
-	segments map[MessageID]*segmentInfo
+	runs   map[string]*runWriter // every run folder, by run ID
+	cur    *runWriter            // the run this server writes; nil until its first record
+	chunks []*chunk              // chunks that hold records, by first ID
 
-	hotMessages map[MessageID][]byte
-	hotOrder    []MessageID
-	hotBytes    int64
+	// The newest payloads, for readers that are caught up. Their IDs run from
+	// hotFirst on without gaps.
+	hot      [][]byte
+	hotFirst MessageID
+	hotBytes int64
 
-	diskBytes int64
+	maxBytes  int64 // storage pressure from this many bytes on disk; 0 means never
+	diskBytes int64 // bytes of every file under segments/
 }
 
-func OpenStreamStore(dataDir string) (*StreamStore, error) {
+// OpenStreamStore opens the store in dataDir for the run runID, which names the
+// run's folder under segments/. It reads each run's manifest, but not the
+// records of sealed chunks. An active chunk left by a crash is checked, cut
+// back to its last whole record, and sealed.
+func OpenStreamStore(dataDir, runID string) (*StreamStore, error) {
+	if !validRunID(runID) {
+		return nil, fmt.Errorf("invalid run ID %q", runID)
+	}
 	segmentsDir := filepath.Join(dataDir, "segments")
 	if err := os.MkdirAll(segmentsDir, 0o755); err != nil {
 		return nil, err
 	}
-	store := &StreamStore{
+	s := &StreamStore{
 		segmentsDir: segmentsDir,
+		runID:       runID,
 		nextID:      1,
-		index:       make(map[MessageID]messageLocation),
-		segments:    make(map[MessageID]*segmentInfo),
-		hotMessages: make(map[MessageID][]byte),
+		runs:        make(map[string]*runWriter),
+		maxBytes:    DefaultStoreMaxGB << 30,
 	}
-	store.cond = sync.NewCond(&store.mu)
+	s.cond = sync.NewCond(&s.mu)
 
-	if err := store.recoverSegments(); err != nil {
+	runs, err := loadRuns(segmentsDir)
+	if err != nil {
 		return nil, err
 	}
-	if err := store.openActiveSegment(); err != nil {
+	for _, w := range runs {
+		s.runs[w.id] = w
+		for _, c := range w.chunks {
+			if c.records == 0 {
+				continue
+			}
+			c.listed = true
+			s.chunks = append(s.chunks, c)
+			if c.lastID >= s.nextID {
+				s.nextID = c.lastID + 1
+			}
+		}
+	}
+	sort.Slice(s.chunks, func(i, j int) bool { return s.chunks[i].firstID < s.chunks[j].firstID })
+	if len(s.chunks) > 0 {
+		s.oldestID = s.chunks[0].firstID
+	}
+	s.diskBytes, err = dirBytes(segmentsDir)
+	if err != nil {
 		return nil, err
 	}
-	return store, nil
+	return s, nil
 }
 
+// SetMaxBytes sets the storage pressure limit: appends wait while the bytes
+// under segments/ are at or above it. Zero means no limit.
+func (s *StreamStore) SetMaxBytes(n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxBytes = n
+}
+
+// raiseNextID makes the next message ID at least next. The server uses it to
+// number new messages above old files it could not migrate.
+func (s *StreamStore) raiseNextID(next MessageID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if next > s.nextID {
+		s.nextID = next
+	}
+}
+
+// Append stores payload as the next message and returns its ID. The record goes
+// to the active chunk of this run, and a new chunk is started when the record
+// would pass segmentSize.
 func (s *StreamStore) Append(payload []byte) (MessageID, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -121,122 +164,31 @@ func (s *StreamStore) Append(payload []byte) (MessageID, error) {
 	if s.closed {
 		return 0, errors.New("stream store is closed")
 	}
-
-	if s.activeOffset+int64(frameHeaderBytes+len(payload)) > segmentSize && s.activeOffset > 0 {
-		if err := s.rotateActiveSegmentLocked(); err != nil {
-			return 0, err
+	if s.cur == nil {
+		s.cur = s.runs[s.runID]
+		if s.cur == nil {
+			s.cur = &runWriter{id: s.runID, dir: filepath.Join(s.segmentsDir, s.runID)}
+			s.runs[s.runID] = s.cur
 		}
 	}
 
 	id := s.nextID
-	frame := encodeFrame(id, payload)
-	
-	offset := s.activeOffset
-	n, err := s.activeFile.Write(frame)
+	c, written, delta, err := s.cur.appendFrame(encodeFrame(id, payload), id)
+	s.diskBytes += written + delta
 	if err != nil {
 		return 0, err
 	}
-	if n != len(frame) {
-		return 0, io.ErrShortWrite
+	if !c.listed {
+		c.listed = true
+		s.chunks = append(s.chunks, c)
 	}
-
-	size := int64(len(frame))
-	s.index[id] = messageLocation{
-		segmentID: s.activeSegmentID,
-		offset:    offset,
-		size:      size,
-	}
-	segment := s.segments[s.activeSegmentID]
-	if segment.minID == 0 {
-		segment.minID = id
-	}
-	segment.maxID = id
-	segment.size += size
-	s.activeOffset += size
-	s.diskBytes += size
-	s.nextID++
 	if s.oldestID == 0 {
 		s.oldestID = id
 	}
-
+	s.nextID++
 	s.addHotLocked(id, payload)
 	s.cond.Broadcast()
 	return id, nil
-}
-
-func (s *StreamStore) ReadOrWait(id MessageID) (Message, error) {
-	for {
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			return Message{}, errors.New("stream store is closed")
-		}
-		s.mu.Unlock()
-
-		msg, ok, err := s.Read(id)
-		if err != nil || ok {
-			return msg, err
-		}
-
-		s.mu.Lock()
-		for id >= s.nextID && !s.closed {
-			s.cond.Wait()
-		}
-		if s.closed {
-			s.mu.Unlock()
-			return Message{}, errors.New("stream store is closed")
-		}
-		s.mu.Unlock()
-	}
-}
-
-func (s *StreamStore) Read(id MessageID) (Message, bool, error) {
-	s.mu.Lock()
-	if payload, ok := s.hotMessages[id]; ok {
-		msg := Message{
-			ID:      id,
-			Payload: payload,
-		}
-		s.mu.Unlock()
-		return msg, true, nil
-	}
-
-	location, ok := s.index[id]
-	if !ok {
-		nextID := s.nextID
-		s.mu.Unlock()
-		if id >= nextID {
-			return Message{}, false, nil
-		}
-		return Message{}, false, fmt.Errorf("message %d is no longer available", id)
-	}
-
-	segment, ok := s.segments[location.segmentID]
-	if !ok {
-		s.mu.Unlock()
-		return Message{}, false, fmt.Errorf("segment %d is missing", location.segmentID)
-	}
-	file, err := s.segmentReadFileLocked(segment)
-	s.mu.Unlock()
-	if err != nil {
-		return Message{}, false, err
-	}
-
-	buf := make([]byte, location.size)
-	if _, err := file.ReadAt(buf, location.offset); err != nil {
-		return Message{}, false, err
-	}
-	msg, err := decodeFrame(buf)
-	if err != nil {
-		return Message{}, false, err
-	}
-	return msg, true, nil
-}
-
-func (s *StreamStore) StartIDForNewClient() MessageID {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.nextID
 }
 
 func (s *StreamStore) LatestID() MessageID {
@@ -253,7 +205,11 @@ func (s *StreamStore) StoragePressureHigh() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return diskHighWatermarkByte > 0 && s.diskBytes >= diskHighWatermarkByte
+	return s.pressureLocked()
+}
+
+func (s *StreamStore) pressureLocked() bool {
+	return s.maxBytes > 0 && s.diskBytes >= s.maxBytes
 }
 
 func (s *StreamStore) Stats() StoreStats {
@@ -270,14 +226,10 @@ func (s *StreamStore) Snapshot(recentLimit int) StoreSnapshot {
 	if recentLimit <= 0 {
 		return snapshot
 	}
-	snapshot.Recent = make([]StoreRecord, 0, min(recentLimit, len(s.hotOrder)))
-	for i := len(s.hotOrder) - 1; i >= 0 && len(snapshot.Recent) < recentLimit; i-- {
-		id := s.hotOrder[i]
-		payload, ok := s.hotMessages[id]
-		if !ok {
-			continue
-		}
-		record := StoreRecord{ID: id, Bytes: len(payload)}
+	snapshot.Recent = make([]StoreRecord, 0, min(recentLimit, len(s.hot)))
+	for i := len(s.hot) - 1; i >= 0 && len(snapshot.Recent) < recentLimit; i-- {
+		payload := s.hot[i]
+		record := StoreRecord{ID: s.hotFirst + MessageID(i), Bytes: len(payload)}
 		record.Captured = copy(record.Data[:], payload)
 		snapshot.Recent = append(snapshot.Recent, record)
 	}
@@ -293,300 +245,121 @@ func (s *StreamStore) statsLocked() StoreStats {
 	if s.oldestID != 0 && latest >= s.oldestID {
 		retained = uint64(latest-s.oldestID) + 1
 	}
-	return StoreStats{
-		LatestID:          latest,
-		OldestID:          s.oldestID,
-		RetainedMessages:  retained,
-		Segments:          len(s.segments),
-		ActiveSegmentID:   s.activeSegmentID,
-		ActiveSegmentSize: s.activeOffset,
-		DiskBytes:         s.diskBytes,
-		HotBytes:          s.hotBytes,
-		PressureHigh:      diskHighWatermarkByte > 0 && s.diskBytes >= diskHighWatermarkByte,
+	stats := StoreStats{
+		LatestID:         latest,
+		OldestID:         s.oldestID,
+		RetainedMessages: retained,
+		Segments:         len(s.chunks),
+		DiskBytes:        s.diskBytes,
+		HotBytes:         s.hotBytes,
+		PressureHigh:     s.pressureLocked(),
 	}
+	if s.cur != nil && s.cur.active != nil {
+		stats.ActiveSegmentID = s.cur.active.firstID
+		stats.ActiveSegmentSize = s.cur.active.bytes
+	}
+	return stats
 }
 
-func (s *StreamStore) CompactBefore(id MessageID) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for segmentID, segment := range s.segments {
-		if segment.active || segment.maxID == 0 || segment.maxID >= id {
-			continue
-		}
-
-		if segment.readFile != nil {
-			_ = segment.readFile.Close()
-		}
-		if err := os.Remove(segment.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-
-		for msgID, loc := range s.index {
-			if loc.segmentID == segmentID {
-				delete(s.index, msgID)
-				if payload, ok := s.hotMessages[msgID]; ok {
-					s.hotBytes -= int64(len(payload))
-					delete(s.hotMessages, msgID)
-				}
-			}
-		}
-		s.diskBytes -= segment.size
-		delete(s.segments, segmentID)
-	}
-	s.oldestID = 0
-	for _, segment := range s.segments {
-		if segment.minID != 0 && (s.oldestID == 0 || segment.minID < s.oldestID) {
-			s.oldestID = segment.minID
-		}
-	}
-	return nil
-}
-
+// Close seals the active chunk, so its manifest entry is final, and refuses
+// further appends. Waiting readers are woken and get an error.
 func (s *StreamStore) Close() error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
-		s.mu.Unlock()
 		return nil
 	}
 	s.closed = true
 	s.cond.Broadcast()
-
-	var firstErr error
-	if s.activeFile != nil {
-		if err := s.activeFile.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		s.activeFile = nil
+	if s.cur == nil {
+		return nil
 	}
-	for _, segment := range s.segments {
-		if segment.readFile != nil {
-			if err := segment.readFile.Close(); err != nil && firstErr == nil {
-				firstErr = err
-			}
-			segment.readFile = nil
-		}
-	}
-	s.mu.Unlock()
-	return firstErr
+	_, err := s.cur.sealActive()
+	return err
 }
 
-func (s *StreamStore) recoverSegments() error {
-	entries, err := os.ReadDir(s.segmentsDir)
-	if err != nil {
-		return err
+// chunkForLocked returns the chunk that holds message id, or nil.
+func (s *StreamStore) chunkForLocked(id MessageID) *chunk {
+	i := sort.Search(len(s.chunks), func(i int) bool { return s.chunks[i].firstID > id }) - 1
+	if i < 0 || id > s.chunks[i].lastID {
+		return nil
 	}
-
-	var ids []int
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		var id int
-		if _, err := fmt.Sscanf(entry.Name(), "%012d.log", &id); err == nil {
-			ids = append(ids, id)
-		}
-	}
-	sort.Ints(ids)
-
-	for _, rawID := range ids {
-		segmentID := MessageID(rawID)
-		path := s.segmentPath(segmentID)
-		if err := s.recoverSegment(segmentID, path); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.chunks[i]
 }
 
-func (s *StreamStore) recoverSegment(segmentID MessageID, path string) error {
-	file, err := os.OpenFile(path, os.O_RDWR, 0o644)
-	if err != nil {
-		return err
+// hotLocked returns message id from the hot tail, if it is there.
+func (s *StreamStore) hotLocked(id MessageID) ([]byte, bool) {
+	if id < s.hotFirst || id-s.hotFirst >= MessageID(len(s.hot)) {
+		return nil, false
 	}
-	defer file.Close()
-
-	info := &segmentInfo{path: path}
-	var offset int64
-
-	for {
-		header := make([]byte, frameHeaderBytes)
-		n, err := file.ReadAt(header, offset)
-		if errors.Is(err, io.EOF) && n == 0 {
-			break
-		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-		if n < frameHeaderBytes {
-			break
-		}
-
-		payloadLen := int64(binary.BigEndian.Uint32(header[4:8]))
-		frameSize := int64(frameHeaderBytes) + payloadLen
-		frame := make([]byte, frameSize)
-		if _, err := file.ReadAt(frame, offset); err != nil {
-			break
-		}
-		msg, err := decodeFrame(frame)
-		if err != nil {
-			break
-		}
-
-		if info.minID == 0 {
-			info.minID = msg.ID
-		}
-		info.maxID = msg.ID
-		info.size += frameSize
-		s.index[msg.ID] = messageLocation{
-			segmentID: segmentID,
-			offset:    offset,
-			size:      frameSize,
-		}
-		s.addHotLocked(msg.ID, msg.Payload)
-		if msg.ID >= s.nextID {
-			s.nextID = msg.ID + 1
-		}
-		if s.oldestID == 0 || msg.ID < s.oldestID {
-			s.oldestID = msg.ID
-		}
-		offset += frameSize
-	}
-
-	if err := file.Truncate(offset); err != nil {
-		return err
-	}
-	s.diskBytes += offset
-	s.segments[segmentID] = info
-	return nil
+	return s.hot[id-s.hotFirst], true
 }
 
-func (s *StreamStore) openActiveSegment() error {
-	activeID := MessageID(1)
-	for id := range s.segments {
-		if id >= activeID {
-			activeID = id + 1
-		}
-	}
-
-	if activeID > 1 {
-		previous := s.segments[activeID-1]
-		if previous != nil && previous.size < segmentSize {
-			activeID = activeID - 1
-		}
-	}
-
-	path := s.segmentPath(activeID)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
-	if err != nil {
-		return err
-	}
-
-	if existing := s.segments[activeID]; existing != nil {
-		existing.active = true
-		s.activeOffset = existing.size
-	} else {
-		s.segments[activeID] = &segmentInfo{path: path, active: true}
-	}
-	s.activeSegmentID = activeID
-	s.activeFile = file
-	return nil
-}
-
-func (s *StreamStore) rotateActiveSegmentLocked() error {
-	if active := s.segments[s.activeSegmentID]; active != nil {
-		active.active = false
-	}
-	if err := s.activeFile.Close(); err != nil {
-		return err
-	}
-
-	s.activeSegmentID++
-	s.activeOffset = 0
-	path := s.segmentPath(s.activeSegmentID)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
-	if err != nil {
-		return err
-	}
-
-	s.activeFile = file
-	s.segments[s.activeSegmentID] = &segmentInfo{
-		path:   path,
-		active: true,
-	}
-	return nil
-}
-
-func (s *StreamStore) segmentReadFileLocked(segment *segmentInfo) (*os.File, error) {
-	if segment.active {
-		return s.activeFile, nil
-	}
-	if segment.readFile != nil {
-		return segment.readFile, nil
-	}
-
-	file, err := os.Open(segment.path)
-	if err != nil {
-		return nil, err
-	}
-	segment.readFile = file
-	return file, nil
-}
-
+// addHotLocked adds a copy of payload to the hot tail and drops the oldest
+// payloads until the tail is within hotTailBytes.
 func (s *StreamStore) addHotLocked(id MessageID, payload []byte) {
 	copyPayload := make([]byte, len(payload))
 	copy(copyPayload, payload)
 
-	s.hotMessages[id] = copyPayload
-	s.hotOrder = append(s.hotOrder, id)
+	if len(s.hot) == 0 {
+		s.hotFirst = id
+	}
+	s.hot = append(s.hot, copyPayload)
 	s.hotBytes += int64(len(copyPayload))
 
-	for s.hotBytes > hotTailBytes && len(s.hotOrder) > 0 {
-		oldest := s.hotOrder[0]
-		s.hotOrder = s.hotOrder[1:]
-		if payload, ok := s.hotMessages[oldest]; ok {
-			s.hotBytes -= int64(len(payload))
-			delete(s.hotMessages, oldest)
-		}
+	for s.hotBytes > hotTailBytes && len(s.hot) > 0 {
+		s.hotBytes -= int64(len(s.hot[0]))
+		s.hot[0] = nil
+		s.hot = s.hot[1:]
+		s.hotFirst++
 	}
 }
 
-func (s *StreamStore) segmentPath(id MessageID) string {
-	return filepath.Join(s.segmentsDir, fmt.Sprintf("%012d.log", id))
+// validRunID reports whether id can name a run folder.
+func validRunID(id string) bool {
+	return id != "" && id != legacyFolder && !strings.HasPrefix(id, ".") && !strings.ContainsAny(id, `/\:`)
 }
 
 func encodeFrame(id MessageID, payload []byte) []byte {
+	return encodeFrameAt(id, uint32(time.Now().Unix()), payload)
+}
+
+// encodeFrameAt makes one record with the given write time, in unix seconds.
+func encodeFrameAt(id MessageID, writeUnix uint32, payload []byte) []byte {
 	frame := make([]byte, frameHeaderBytes+len(payload))
 	binary.BigEndian.PutUint32(frame[0:4], frameMagic)
 	binary.BigEndian.PutUint32(frame[4:8], uint32(len(payload)))
 	binary.BigEndian.PutUint64(frame[8:16], uint64(id))
-	binary.BigEndian.PutUint32(frame[16:20], uint32(time.Now().Unix()))
+	binary.BigEndian.PutUint32(frame[16:20], writeUnix)
 	binary.BigEndian.PutUint32(frame[20:24], crc32.ChecksumIEEE(payload))
 	copy(frame[frameHeaderBytes:], payload)
 	return frame
 }
 
-func decodeFrame(frame []byte) (Message, error) {
-	if len(frame) < frameHeaderBytes {
-		return Message{}, io.ErrUnexpectedEOF
-	}
-	if binary.BigEndian.Uint32(frame[0:4]) != frameMagic {
-		return Message{}, errors.New("invalid frame magic")
-	}
-
-	payloadLen := int(binary.BigEndian.Uint32(frame[4:8]))
-	if len(frame) != frameHeaderBytes+payloadLen {
-		return Message{}, io.ErrUnexpectedEOF
-	}
-
-	payload := frame[frameHeaderBytes:]
-	expectedCRC := binary.BigEndian.Uint32(frame[20:24])
-	if crc32.ChecksumIEEE(payload) != expectedCRC {
-		return Message{}, errors.New("invalid frame crc")
-	}
-
-	return Message{
-		ID:      MessageID(binary.BigEndian.Uint64(frame[8:16])),
-		Payload: payload,
-	}, nil
+// dirBytes is the size of every file under dir. Each size comes from os.Stat:
+// on Windows, the size a directory listing gives can lag for a file that is
+// open for writing.
+func dirBytes(dir string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			// The old files a migration moved aside are a second copy of data that is
+			// already in run folders, waiting to be checked and removed by hand; they
+			// must not make ingest wait.
+			if path != dir && d.Name() == legacyFolder {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		total += info.Size()
+		return nil
+	})
+	return total, err
 }

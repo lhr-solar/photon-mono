@@ -1,4 +1,5 @@
 #include "photon_ui/alarms.hpp"
+#include "photon_ui/catalog.hpp"
 #include "photon_ui/client.hpp"
 #include "photon_ui/screen.hpp"
 #include "photon_ui/signal_map.hpp"
@@ -8,9 +9,9 @@
 #include "imgui.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
-#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -28,7 +29,9 @@ namespace {
 
 constexpr float kPi = 3.14159265f;
 
-bool on(const Vital& v) { return v.have && v.value > 0.5; }
+bool on(const Vital& v) {
+    return v.have && v.value > 0.5;
+}
 
 // MC_Status keeps the last bit until a newer frame arrives. A sample older
 // than this is a held value, so the knockout banner must not stay up on it.
@@ -99,7 +102,9 @@ const char* yn(const Vital& v, const char* yes, const char* no) {
     return on(v) ? yes : no;
 }
 
-const char* flt(const Vital& v) { return yn(v, "FLT", "ok"); }
+const char* flt(const Vital& v) {
+    return yn(v, "FLT", "ok");
+}
 
 const char* chargerStatus(std::uint8_t s) {
     switch (s) {
@@ -228,10 +233,10 @@ void drawRegen(ImDrawList* dl, ImVec2 center, float size, ImU32 color) {
         const float tipX = center.x + std::cos(a2) * r;
         const float tipY = center.y + std::sin(a2) * r;
         const float perp = a2 + kPi * 0.5f;
-        dl->AddTriangleFilled(ImVec2(tipX + std::cos(a2) * head, tipY + std::sin(a2) * head),
-                              ImVec2(tipX + std::cos(perp) * head * 0.5f, tipY + std::sin(perp) * head * 0.5f),
-                              ImVec2(tipX - std::cos(perp) * head * 0.5f, tipY - std::sin(perp) * head * 0.5f),
-                              color);
+        dl->AddTriangleFilled(
+            ImVec2(tipX + std::cos(a2) * head, tipY + std::sin(a2) * head),
+            ImVec2(tipX + std::cos(perp) * head * 0.5f, tipY + std::sin(perp) * head * 0.5f),
+            ImVec2(tipX - std::cos(perp) * head * 0.5f, tipY - std::sin(perp) * head * 0.5f), color);
     }
     const float bw = size * 0.08f;
     const float bh = size * 0.22f;
@@ -272,14 +277,10 @@ struct MotorFault {
 };
 
 constexpr MotorFault kMotorFaults[] = {
-    {"mc_fault_hw_oc", "Hardware overcurrent"},
-    {"mc_fault_sw_oc", "Software overcurrent"},
-    {"mc_fault_bus_ov", "DC bus overvoltage"},
-    {"mc_fault_hall", "Bad motor position Hall sequence"},
-    {"mc_fault_wd", "Watchdog caused last reset"},
-    {"mc_fault_cfg", "Configuration read fault"},
-    {"mc_fault_15v", "15 V rail undervoltage"},
-    {"mc_fault_desat", "Desaturation fault"},
+    {"mc_fault_hw_oc", "Hardware overcurrent"},    {"mc_fault_sw_oc", "Software overcurrent"},
+    {"mc_fault_bus_ov", "DC bus overvoltage"},     {"mc_fault_hall", "Bad motor position Hall sequence"},
+    {"mc_fault_wd", "Watchdog caused last reset"}, {"mc_fault_cfg", "Configuration read fault"},
+    {"mc_fault_15v", "15 V rail undervoltage"},    {"mc_fault_desat", "Desaturation fault"},
     {"mc_fault_overspeed", "Motor overspeed"},
 };
 
@@ -289,12 +290,9 @@ struct MotorLimit {
 };
 
 constexpr MotorLimit kMotorLimits[] = {
-    {"mc_limit_i", "Motor Current"},
-    {"mc_limit_vel", "Velocity"},
-    {"mc_limit_bus_i", "Bus Current"},
-    {"mc_limit_bus_v_hi", "Bus Voltage High"},
-    {"mc_limit_bus_v_lo", "Bus Voltage Low"},
-    {"mc_limit_temp", "IPM/Motor Temp"},
+    {"mc_limit_i", "Motor Current"},          {"mc_limit_vel", "Velocity"},
+    {"mc_limit_bus_i", "Bus Current"},        {"mc_limit_bus_v_hi", "Bus Voltage High"},
+    {"mc_limit_bus_v_lo", "Bus Voltage Low"}, {"mc_limit_temp", "IPM/Motor Temp"},
     {"mc_limit_pwm", "Output PWM"},
 };
 
@@ -346,11 +344,13 @@ enum class Gear : int { Forward = 0, Neutral = 1, Reverse = 2 };
 enum class Turn : int { None = 0, Left = 1, Right = 2 };
 
 struct DashView {
+    bool videoOn = false;  // the server has video (the rear camera shows it)
     Vital packSoc{};
     Vital packV{};
     Vital packI{};
     Vital packT{};
     Vital busV{};
+    Vital busI{};
     Vital motorT{};
     Vital heatsinkT{};
     Vital driveVel{};
@@ -471,6 +471,7 @@ struct DashView {
 
 DashView fillView(UiContext& ui, std::uint8_t heartbeat) {
     DashView d;
+    d.videoOn = ui.arena.videoOn();
     const SignalMap& map = ui.arena.signalMap();
     auto take = [&](const char* role) { return map.vital(role, ui.arena); };
     d.packSoc = take("pack_soc");
@@ -478,6 +479,7 @@ DashView fillView(UiContext& ui, std::uint8_t heartbeat) {
     d.packI = take("pack_current");
     d.packT = take("pack_avg_temp");
     d.busV = take("mc_bus_voltage");
+    d.busI = take("mc_bus_current");
     d.motorT = take("motor_temp");
     d.heatsinkT = take("inverter_temp");
     d.driveVel = take("drive_vel");
@@ -640,7 +642,8 @@ DashView fillView(UiContext& ui, std::uint8_t heartbeat) {
             d.motorFaultDetail = kMotorFaults[static_cast<std::size_t>(i)].message;
         }
         ++motorCount;
-        d.faultLines.emplace_back(std::string("Motor - ") + kMotorFaults[static_cast<std::size_t>(i)].message);
+        d.faultLines.emplace_back(std::string("Motor - ") +
+                                  kMotorFaults[static_cast<std::size_t>(i)].message);
     }
     if (motorCount > 1) {
         d.motorFaultDetail += " +" + std::to_string(motorCount - 1) + " more";
@@ -726,19 +729,22 @@ bool formatBpsDetail(const DashView& d, char* buf, std::size_t n) {
     switch (d.bpsCode) {
         case 1:
             if (e.maxVoltIdx >= 0) {
-                std::snprintf(buf, n, "BPS: Mod %d (%.2fV) OVERVOLT", e.maxVoltIdx, static_cast<double>(e.maxVolt));
+                std::snprintf(buf, n, "BPS: Mod %d (%.2fV) OVERVOLT", e.maxVoltIdx,
+                              static_cast<double>(e.maxVolt));
                 return true;
             }
             break;
         case 2:
             if (e.minVoltIdx >= 0) {
-                std::snprintf(buf, n, "BPS: Mod %d (%.2fV) UNDERVOLT", e.minVoltIdx, static_cast<double>(e.minVolt));
+                std::snprintf(buf, n, "BPS: Mod %d (%.2fV) UNDERVOLT", e.minVoltIdx,
+                              static_cast<double>(e.minVolt));
                 return true;
             }
             break;
         case 4:
             if (e.maxTempIdx >= 0) {
-                std::snprintf(buf, n, "BPS: Mod %d (%.1fC) OVERTEMP", e.maxTempIdx, static_cast<double>(e.maxTemp));
+                std::snprintf(buf, n, "BPS: Mod %d (%.1fC) OVERTEMP", e.maxTempIdx,
+                              static_cast<double>(e.maxTemp));
                 return true;
             }
             break;
@@ -802,8 +808,8 @@ void drawFaultBanner(const DashView& d) {
     const ImVec2 origin(mn.x + padX, mn.y + padY);
     static const ImVec2 kOff[] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}, {2, 0}, {0, 2}, {2, 1}, {1, 2}};
     for (const ImVec2& o : kOff) {
-        stamp(dl, font, fs, ImVec2(origin.x + o.x, origin.y + o.y),
-              ImGui::ColorConvertU32ToFloat4(knock), text);
+        stamp(dl, font, fs, ImVec2(origin.x + o.x, origin.y + o.y), ImGui::ColorConvertU32ToFloat4(knock),
+              text);
     }
 }
 
@@ -922,7 +928,11 @@ void drawBattery(const DashView& d, ImVec2 size) {
     ImGui::SameLine(0.0f, gap);
     {
         char aTxt[16];
-        std::snprintf(aTxt, sizeof(aTxt), "%.0f A", static_cast<double>(num(d.packI)));
+        if (d.packI.have && std::isfinite(d.packI.value)) {
+            std::snprintf(aTxt, sizeof(aTxt), "%.0f A", d.packI.value);
+        } else {
+            std::snprintf(aTxt, sizeof(aTxt), "-- A");
+        }
         const float fs = 32.0f;
         ImVec2 pos = ImGui::GetCursorScreenPos();
         const ImVec2 sz = textSize(font, fs, aTxt);
@@ -949,11 +959,17 @@ void drawBattery(const DashView& d, ImVec2 size) {
     char b[32];
     const float mt = num(d.motorT);
     const ImVec4 mtCol = mt > 90.0f ? theme::danger() : (mt > 70.0f ? theme::warning() : theme::foreground());
-    std::snprintf(a, sizeof(a), "%.0f \xC2\xB0""C", static_cast<double>(num(d.heatsinkT)));
-    std::snprintf(b, sizeof(b), "%.0f \xC2\xB0""C", static_cast<double>(mt));
+    std::snprintf(a, sizeof(a),
+                  "%.0f \xC2\xB0"
+                  "C",
+                  static_cast<double>(num(d.heatsinkT)));
+    std::snprintf(b, sizeof(b),
+                  "%.0f \xC2\xB0"
+                  "C",
+                  static_cast<double>(mt));
     kv(col1, col2, col3, "Heatsink", a, theme::foreground(), "Motor Temp", b, mtCol);
     std::snprintf(a, sizeof(a), "%.0f V", static_cast<double>(num(d.busV)));
-    std::snprintf(b, sizeof(b), "%.0f A", static_cast<double>(num(d.packI)));
+    std::snprintf(b, sizeof(b), "%.0f A", static_cast<double>(num(d.busI)));
     kv(col1, col2, col3, "Bus Voltage", a, theme::foreground(), "Bus Current", b, theme::foreground());
     std::snprintf(a, sizeof(a), "%.0f rpm", static_cast<double>(num(d.driveVel)));
     std::snprintf(b, sizeof(b), "%.0f %%", static_cast<double>(unitPct(d.driveCur)));
@@ -1008,7 +1024,10 @@ void drawBattery(const DashView& d, ImVec2 size) {
 
     if (d.packT.have && num(d.packT) > 0.0f) {
         ImGui::PushStyleColor(ImGuiCol_Text, theme::warning());
-        ImGui::Text("Avg Batt Temp: %.1f \xC2\xB0""C", static_cast<double>(num(d.packT)));
+        ImGui::Text(
+            "Avg Batt Temp: %.1f \xC2\xB0"
+            "C",
+            static_cast<double>(num(d.packT)));
         ImGui::PopStyleColor();
     }
 
@@ -1021,9 +1040,13 @@ void drawBattery(const DashView& d, ImVec2 size) {
                e.maxVoltIdx >= 0 ? "High Cell" : nullptr, b, theme::foreground());
         }
         if (e.maxTempIdx >= 0) {
-            const ImVec4 hot = e.maxTemp > 50.0f ? theme::danger()
-                                                 : (e.maxTemp > 35.0f ? theme::warning() : theme::foreground());
-            std::snprintf(a, sizeof(a), "#%d  %.1f \xC2\xB0""C", e.maxTempIdx, static_cast<double>(e.maxTemp));
+            const ImVec4 hot = e.maxTemp > 50.0f
+                                   ? theme::danger()
+                                   : (e.maxTemp > 35.0f ? theme::warning() : theme::foreground());
+            std::snprintf(a, sizeof(a),
+                          "#%d  %.1f \xC2\xB0"
+                          "C",
+                          e.maxTempIdx, static_cast<double>(e.maxTemp));
             kv(col1, col2, col3, "Hottest", a, hot, nullptr, "", theme::foreground());
         }
     }
@@ -1224,8 +1247,7 @@ void drawSpeed(const DashView& d, ImVec2 size) {
         const float fs = sel ? std::min(72.0f, fnrBox * 1.2f) : std::min(72.0f, fnrBox * 1.2f) * 0.75f;
         const ImVec2 lSz = textSize(font, fs, letters[i]);
         stamp(dl, font, fs,
-              ImVec2(startX + spacing * static_cast<float>(i) - lSz.x * 0.5f,
-                     fnrY + (fnrBox - lSz.y) * 0.5f),
+              ImVec2(startX + spacing * static_cast<float>(i) - lSz.x * 0.5f, fnrY + (fnrBox - lSz.y) * 0.5f),
               sel ? theme::primary() : theme::mutedFg(), letters[i]);
     }
 
@@ -1267,8 +1289,9 @@ void drawBpsGrid(const DashView& d) {
     ImGui::TextColored(theme::warning(), "BPS 32-MODULE GRID");
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(2.0f, 1.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 0.0f));
-    if (ImGui::BeginTable("BpsGrid", 8,
-                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
+    if (ImGui::BeginTable(
+            "BpsGrid", 8,
+            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
         const int nV = static_cast<int>(d.cellV.size());
         const int nT = static_cast<int>(d.cellT.size());
         for (int i = 0; i < 32; ++i) {
@@ -1305,15 +1328,16 @@ std::vector<std::pair<std::string, DashView>> g_snaps;
 int g_snapIndex = -1;
 
 void drawDebug(DashView& live) {
-    const DashView& d =
-        (g_snapIndex >= 0 && g_snapIndex < static_cast<int>(g_snaps.size())) ? g_snaps[static_cast<std::size_t>(g_snapIndex)].second
-                                                                             : live;
+    const DashView& d = (g_snapIndex >= 0 && g_snapIndex < static_cast<int>(g_snaps.size()))
+                            ? g_snaps[static_cast<std::size_t>(g_snapIndex)].second
+                            : live;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     beginPanel("DebugScreenPanel", avail, theme::withAlpha(theme::background(), 0.95f), ImVec2(10.0f, 8.0f));
     ImGui::TextColored(theme::primary(), "DEBUG");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(400.0f);
-    const char* preview = g_snapIndex < 0 ? "[LIVE DATA]" : g_snaps[static_cast<std::size_t>(g_snapIndex)].first.c_str();
+    const char* preview =
+        g_snapIndex < 0 ? "[LIVE DATA]" : g_snaps[static_cast<std::size_t>(g_snapIndex)].first.c_str();
     if (ImGui::BeginCombo("##Snapshots", preview)) {
         if (ImGui::Selectable("[LIVE DATA]", g_snapIndex == -1)) {
             g_snapIndex = -1;
@@ -1347,8 +1371,7 @@ void drawDebug(DashView& live) {
     ImGui::Text(" Horn:%s Hazard:%s PTT:%s Cruise Set:%s Regen Act:%s", yn(d.horn, "ON", "-"),
                 yn(d.hazard, "ON", "-"), yn(d.ptt, "ON", "-"), yn(d.cruiseSet, "ON", "-"),
                 yn(d.regenAct, "ON", "-"));
-    ImGui::Text(" Gear: %s  Turn: %s",
-                d.gear == Gear::Forward ? "F" : (d.gear == Gear::Reverse ? "R" : "N"),
+    ImGui::Text(" Gear: %s  Turn: %s", d.gear == Gear::Forward ? "F" : (d.gear == Gear::Reverse ? "R" : "N"),
                 d.turn == Turn::Left ? "L" : (d.turn == Turn::Right ? "R" : "-"));
     ImGui::Dummy(ImVec2(1.0f, 4.0f));
     ImGui::TextColored(ImVec4(0.8f, 0.6f, 1.0f, 1.0f), "ACCEL / BRAKE PEDALS");
@@ -1385,7 +1408,7 @@ void drawDebug(DashView& live) {
     ImGui::Separator();
     ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "MOTOR CONTROLLER (MoCo)");
     ImGui::Text(" Vel: %d mph  Bus: %.1fV %.1fA", d.speed, static_cast<double>(num(d.busV)),
-                static_cast<double>(num(d.packI)));
+                static_cast<double>(num(d.busI)));
     ImGui::Text(" Phase: %.1fA (B) %.1fA (C)  BEMF: %.1fV (Q) %.1fV (D)", static_cast<double>(num(d.phaseB)),
                 static_cast<double>(num(d.phaseC)), static_cast<double>(num(d.bemfQ)),
                 static_cast<double>(num(d.bemfD)));
@@ -1432,8 +1455,8 @@ void drawDebug(DashView& live) {
     ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.9f, 1.0f), "LV / CAMERAS / LIGHTS");
     ImGui::Text(" HV DCDC: Sel:%s Fault:%s Valid:%s", yn(d.ltcHvSel, "Y", "N"), yn(d.ltcHvF, "YES", "no"),
                 yn(d.ltcHvV, "Y", "N"));
-    ImGui::Text(" Supp Batt: Sel:%s Fault:%s Valid:%s", yn(d.ltcSuppSel, "Y", "N"), yn(d.ltcSuppF, "YES", "no"),
-                yn(d.ltcSuppV, "Y", "N"));
+    ImGui::Text(" Supp Batt: Sel:%s Fault:%s Valid:%s", yn(d.ltcSuppSel, "Y", "N"),
+                yn(d.ltcSuppF, "YES", "no"), yn(d.ltcSuppV, "Y", "N"));
     ImGui::Text(" Enable: SuppBatt:%s PSU:%s", yn(d.lvEnSupp, "ON", "off"), yn(d.lvEnPsu, "ON", "off"));
     ImGui::Text(" Supp Batt Info: %.1fV  %.1fA  Charger: %s  DCDC: %.1fV %.1fA",
                 static_cast<double>(num(d.auxV)), static_cast<double>(num(d.auxI)),
@@ -1458,8 +1481,8 @@ void drawDebug(DashView& live) {
     const BpsExtrema e = computeExtrema(d.cellV, d.cellT);
     if (e.minVoltIdx >= 0 || e.maxVoltIdx >= 0 || e.maxTempIdx >= 0) {
         ImGui::Text(" Cells: Lo #%d %.2fV  Hi #%d %.2fV  Hot #%d %.1fC", e.minVoltIdx,
-                    static_cast<double>(e.minVolt), e.maxVoltIdx, static_cast<double>(e.maxVolt), e.maxTempIdx,
-                    static_cast<double>(e.maxTemp));
+                    static_cast<double>(e.minVolt), e.maxVoltIdx, static_cast<double>(e.maxVolt),
+                    e.maxTempIdx, static_cast<double>(e.maxTemp));
     }
     char detail[96];
     if (formatBpsDetail(d, detail, sizeof(detail))) {
@@ -1531,7 +1554,7 @@ void drawCluster(const DashView& d) {
     ImGui::SetCursorPos(ImVec2(0.0f, rowTop));
     drawBattery(d, ImVec2(side, rowBot));
     ImGui::SetCursorPos(ImVec2(colCenterX, rowTop));
-    drawCamera("rearcam", "REAR VIEW", ImVec2(center, rowBot), panelBg(d), true, true);
+    drawCamera("rearcam", "REAR VIEW", ImVec2(center, rowBot), panelBg(d), d.videoOn, true);
     ImGui::SetCursorPos(ImVec2(colRightX, rowTop));
     drawButtons(d, ImVec2(side, rowBot));
 }
@@ -1539,13 +1562,12 @@ void drawCluster(const DashView& d) {
 }  // namespace
 
 void DashboardScreen::draw(UiContext& ui) {
-    ui.client.markVideoWanted();
-    if (ui.client.helloOk() && !ui.arena.video.subscribed && !ui.arena.catalogPinned()) {
-        ui.client.goLive();
-    }
     ui.arena.signalMap().subscribe(ui.client, MapScreen::Pit | MapScreen::Dashboard);
-    videoDecoder().syncToCursor(ui.arena);
-    videoDecoder().poll();
+    if (ui.arena.videoOn()) {
+        ui.arena.markVideoWanted();
+        videoDecoder().syncToCursor(ui.arena);
+        videoDecoder().poll();
+    }
 
     heartbeat_ = static_cast<std::uint8_t>((heartbeat_ + 1) % 256);
     DashView view = fillView(ui, heartbeat_);
@@ -1598,4 +1620,3 @@ void DashboardScreen::draw(UiContext& ui) {
 }
 
 }  // namespace photon::ui
-

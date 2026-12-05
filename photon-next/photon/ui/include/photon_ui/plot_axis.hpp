@@ -140,9 +140,11 @@ inline double clampToPlotAxis(double t, double axisLo, double axisHi) {
     return std::min(axisHi, std::max(axisLo, t));
 }
 
-// Two-finger left/right (MouseWheelH, or shift+wheel) → time delta. Right = later.
+// Ctrl+Shift+wheel (either direction of a two-finger swipe) → time delta. Right
+// = later. Ctrl alone never scrubs: it only zooms (plotWheelIsZoom).
 inline double plotWheelScrubDeltaMs(double spanMs) {
     const ImGuiIO& io = ImGui::GetIO();
+    if (!io.KeyCtrl || !io.KeyShift || io.KeyAlt) return 0.0;
     float h = io.MouseWheelH;
     if (io.KeyShift && std::fabs(h) < 0.01f) {
         h = io.MouseWheel;
@@ -156,18 +158,22 @@ inline double plotWheelScrubDeltaMs(double spanMs) {
     return static_cast<double>(h) * spanMs * 0.12;
 }
 
+// Ctrl+wheel zooms the time window, and only that: the up/down part of the wheel
+// counts, so a trackpad swipe that drifts sideways still zooms.
 inline bool plotWheelIsZoom() {
     const ImGuiIO& io = ImGui::GetIO();
-    if (io.KeyShift || io.KeyAlt) {
+    if (!io.KeyCtrl || io.KeyShift || io.KeyAlt) {
         return false;
     }
-    return std::fabs(io.MouseWheel) > 0.0f && std::fabs(io.MouseWheelH) < 0.01f;
+    return std::fabs(io.MouseWheel) > 0.01f;
 }
 
-// Alt+wheel zooms the value axis. Shift stays the time scrub.
+
+// Ctrl+Alt+wheel zooms both axes (values and time) around the pointer. Ctrl
+// alone zooms time only; Ctrl+Shift scrubs.
 inline bool plotWheelIsValueZoom() {
     const ImGuiIO& io = ImGui::GetIO();
-    return io.KeyAlt && !io.KeyShift && std::fabs(io.MouseWheel) > 0.0f && std::fabs(io.MouseWheelH) < 0.01f;
+    return io.KeyCtrl && io.KeyAlt && !io.KeyShift && std::fabs(io.MouseWheel) > 0.0f && std::fabs(io.MouseWheelH) < 0.01f;
 }
 
 // Wheel / RANGE zoom anchors on the playhead, not the mouse.

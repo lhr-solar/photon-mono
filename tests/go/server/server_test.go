@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"io"
 	"net"
 	"os"
 	"sync"
@@ -20,7 +19,7 @@ func TestEndToEndStreamPipeline(t *testing.T) {
 	}
 	defer os.RemoveAll(tempDir)
 
-	store, err := OpenStreamStore(tempDir)
+	store, err := OpenStreamStore(tempDir, "S1")
 	if err != nil {
 		t.Fatalf("failed to open stream store: %v", err)
 	}
@@ -38,22 +37,15 @@ func TestEndToEndStreamPipeline(t *testing.T) {
 
 	pool := newBatchPool(4, 1<<16)
 	var ingressWg sync.WaitGroup
-	go listenForIngress(ctx, ingressListener, &ingressWg, pool)
+	go listenForIngress(ctx, ingressListener, &ingressWg, pool, DefaultIngestLatency)
 
-	// Append loop
-	go appendLoop(store, pool)
+	// Append loop; CAN decoding starts off and the observer turns it on below.
+	canCfg := DefaultCANConfig()
+	canCfg.DBCDir = testDBCDir
+	canSettings := newCANSettings(canCfg, nil, nil)
+	go appendLoop(store, pool, nil, canSettings.swap, newLiveRing(liveRingMinFrames), nil)
 
-	// 2. Start Client fan-out listener on random available port
-	clientListener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("failed to bind client listener: %v", err)
-	}
-	defer clientListener.Close()
-
-	clients := NewClientTracker()
-	var clientWg sync.WaitGroup
 	gate := NewClientGate("testpw")
-	go listenForClients(ctx, clientListener, store, clients, gate, &clientWg)
 
 	// 3. Start Observer telemetry listener on random available port
 	observerListener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -69,26 +61,7 @@ func TestEndToEndStreamPipeline(t *testing.T) {
 	}
 	defer videoStore.Close()
 
-	go listenForObservers(ctx, observerListener, time.Now(), store, clients, pool, videoStore, gate, &observerWg)
-
-	// 4. Connect a downstream client
-	clientConn, err := net.Dial("tcp", clientListener.Addr().String())
-	if err != nil {
-		t.Fatalf("failed to connect downstream client: %v", err)
-	}
-	defer clientConn.Close()
-	if err := WriteClientAuth(clientConn, "testpw"); err != nil {
-		t.Fatalf("client auth: %v", err)
-	}
-	// A client starts at the next message, so one stored before the server has
-	// registered it never reaches it. Wait for the registration, not the dial.
-	registered := time.Now().Add(5 * time.Second)
-	for clients.Count() == 0 {
-		if time.Now().After(registered) {
-			t.Fatalf("downstream client was not registered within 5s")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	go listenForObservers(ctx, observerListener, time.Now(), store, pool, videoStore, canSettings, gate, &observerWg)
 
 	// 5. Connect an ingress sender and send test packets
 	ingressConn, err := net.Dial("tcp", ingressListener.Addr().String())
@@ -108,16 +81,27 @@ func TestEndToEndStreamPipeline(t *testing.T) {
 		t.Fatalf("failed to write ingress packet: %v", err)
 	}
 
-	// 6. Read received packet on downstream client
-	recvBuf := make([]byte, len(testPayload))
-	// Fail here, not at the 10-minute test timeout, if the payload never arrives.
-	_ = clientConn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if _, err := io.ReadFull(clientConn, recvBuf); err != nil {
-		t.Fatalf("failed to read payload on downstream client: %v", err)
+	// 6. The batch lands in the store as one message, byte for byte.
+	deadline := time.Now().Add(10 * time.Second)
+	var stored Message
+	for {
+		if id := store.LatestID(); id > 0 {
+			msg, ok, err := store.Read(id)
+			if err != nil {
+				t.Fatalf("failed to read the batch from the store: %v", err)
+			}
+			if ok {
+				stored = msg
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("payload did not reach the store within 10s")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-
-	if !bytes.Equal(recvBuf, testPayload) {
-		t.Fatalf("payload mismatch: expected %q, got %q", string(testPayload), string(recvBuf))
+	if !bytes.Equal(stored.Payload, testPayload) {
+		t.Fatalf("payload mismatch: expected %q, got %q", string(testPayload), string(stored.Payload))
 	}
 
 	// 7. Verify observer returns valid JSON metadata
@@ -142,17 +126,51 @@ func TestEndToEndStreamPipeline(t *testing.T) {
 	if !meta.Ingress.Listening {
 		t.Errorf("expected Ingress.Listening = true")
 	}
-	if !meta.Clients.Listening {
-		t.Errorf("expected Clients.Listening = true")
-	}
 	if meta.Video.SegmentCount < 0 {
 		t.Errorf("expected non-negative video segment count")
 	}
+	if meta.Config.CAN.Decode || meta.Config.CAN.DBCDir != testDBCDir || len(meta.Config.CAN.SampleRates) == 0 {
+		t.Errorf("config = %+v, want decoding off with the test DBC dir and sample rates", meta.Config.CAN)
+	}
 
-	// 8. Test shutdown
+	// 8. The observer changes settings on the same connection.
+	send := func(cmd string) replyBody {
+		t.Helper()
+		if _, err := obsConn.Write([]byte(cmd + "\n")); err != nil {
+			t.Fatalf("send %s: %v", cmd, err)
+		}
+		_ = obsConn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		for { // metadata lines keep coming; skip to the reply
+			var line struct {
+				Reply *replyBody `json:"reply"`
+			}
+			if err := decoder.Decode(&line); err != nil {
+				t.Fatalf("waiting for reply to %s: %v", cmd, err)
+			}
+			if line.Reply != nil {
+				return *line.Reply
+			}
+		}
+	}
+	if r := send(`{"set":{"can":{"dbc_dir":"no/such/dir","decode":true}}}`); r.OK || r.Error == "" {
+		t.Errorf("a missing DBC dir was accepted: %+v", r)
+	}
+	if r := send(`{"set":{"can":{"decode":true}}}`); !r.OK {
+		t.Fatalf("turning decoding on failed: %s", r.Error)
+	}
+	if err := decoder.Decode(&meta); err != nil { // sent right after the reply
+		t.Fatal(err)
+	}
+	if !meta.Config.CAN.Decode || !meta.CAN.Enabled {
+		t.Errorf("after turning decoding on: config %+v, can %+v", meta.Config.CAN, meta.CAN)
+	}
+	if r := send(`{"set":{}}`); r.OK {
+		t.Errorf("an empty command was accepted")
+	}
+
+	// 9. Test shutdown
 	cancel()
 	_ = ingressListener.Close()
-	_ = clientListener.Close()
 	_ = observerListener.Close()
 	_ = store.Close()
 }

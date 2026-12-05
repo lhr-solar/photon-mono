@@ -31,15 +31,15 @@ project(photon-next VERSION 0.1.0 LANGUAGES C CXX)
 
 # Binaries stay in the build tree. Runnable bundles come from install components,
 # which the repo's photon build installs into out/dist (see README):
-#   server   photon-index, assets/dbc
-#   client   photon-backend, assets/dbc, assets/tracks
+#   server   assets/dbc
+#   client   (the UI only; its assets come from the desktop and web components)
 #   desktop  photon-ui, assets/fonts, assets/models, assets/maps3d.*
 #   web      ui/ (the page and its models)
 #   tools    photon-export
 #   symbols  .pdb files for the above
 function(photon_install_symbols target)
     if(WIN32 AND NOT EMSCRIPTEN)
-        # Release photon-backend links without /DEBUG, so a missing .pdb is fine.
+        # Release binaries link without /DEBUG, so a missing .pdb is fine.
         install(FILES "$<TARGET_FILE_DIR:${target}>/$<TARGET_FILE_BASE_NAME:${target}>.pdb"
             DESTINATION . COMPONENT symbols OPTIONAL)
     endif()
@@ -89,14 +89,9 @@ if(CLANG_FORMAT_EXE)
         "${CMAKE_SOURCE_DIR}/tools/photon-export/*.cpp"
         "${CMAKE_SOURCE_DIR}/tools/photon-export/*.hpp"
     )
-    file(GLOB PHOTON_FORMAT_INDEX_FILES
-        "${CMAKE_SOURCE_DIR}/tools/photon-index/*.cpp"
-        "${CMAKE_SOURCE_DIR}/tools/photon-index/*.hpp"
-    )
     list(APPEND PHOTON_FORMAT_FILES
         ${PHOTON_FORMAT_TEST_FILES}
         ${PHOTON_FORMAT_EXPORT_FILES}
-        ${PHOTON_FORMAT_INDEX_FILES}
     )
     add_custom_target(format
         COMMAND "${CLANG_FORMAT_EXE}" -i ${PHOTON_FORMAT_FILES}
@@ -126,12 +121,9 @@ if(PHOTON_FRONTEND)
 else()
     # Defines BUILD_TESTING, which adds tests/native below.
     include(CTest)
-    # photon-index reads the DBC; photon-backend reads the DBCs and the track catalog.
     install(DIRECTORY assets/dbc DESTINATION assets COMPONENT server)
-    install(DIRECTORY assets/dbc assets/tracks DESTINATION assets COMPONENT client)
     add_subdirectory(photon)
     add_subdirectory(tools/photon-export)
-    add_subdirectory(photon/daemon)
     if(PHOTON_NATIVE_UI)
         add_subdirectory(photon/ui)
     endif()

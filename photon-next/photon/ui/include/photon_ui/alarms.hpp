@@ -19,11 +19,28 @@ class ClientArena;
 // See also docs/pdr/critical-signals.md (warn 15 s / alarm 45 s).
 inline constexpr double kStaleWarnMs = 15000.0;
 inline constexpr double kStaleAlarmMs = 45000.0;
+// Whole-link watchdog: any frame at all (MPPT, cells, speed stream at several
+// Hz), so it can be much tighter than the per-ECU status watches above.
+inline constexpr double kLinkWarnMs = 5000.0;
+inline constexpr double kLinkLostMs = 15000.0;
+inline constexpr int kLinkChipKey = 2000;
 inline constexpr std::size_t kRecentClearedCap = 20;
 inline constexpr float kAlarmStripH = 36.0f;
 inline constexpr int kStaleChipKeyBase = 1000;
 
 enum class EcuHealth { Unknown, Ok, Stale, Silent, Fault };
+
+// Off: not watching (replay, or not on Live). NoData: Live and connected but
+// nothing has arrived yet.
+enum class LinkHealth { Off, Ok, Stale, Lost, NoData };
+
+struct LinkStatus {
+    LinkHealth health = LinkHealth::Off;
+    double ageMs = 0.0;
+};
+
+// "LINK LOST  0:42" etc.; empty for Off/Ok.
+std::string linkLabel(const LinkStatus& link);
 
 struct EcuPill {
     const char* name = "";
@@ -123,6 +140,11 @@ public:
     void resolve(const std::vector<ctrl::CatalogSignal>& catalog, ClientArena& arena);
     void subscribe(Client& client) const;
     void evaluate(const ClientArena& arena, bool connected, bool playing, double nowMs);
+    // live: timeline is on Live (not replay). silenceMs: wall time since any
+    // newer frame arrived, negative if none yet (ClientArena::dataSilenceMs).
+    void updateLink(bool connected, bool live, double silenceMs, double wallNowMs);
+    const LinkStatus& link() const { return link_; }
+    bool connected() const { return connected_; }
 
     const std::vector<AlarmChip>& chips() const { return chips_; }
     const std::vector<ClearedFault>& recent() const { return recent_; }
@@ -153,6 +175,7 @@ private:
         const char* silentLabel = "";
         std::vector<std::uint32_t> ids;
         bool watching = false;
+        bool heard = false;
         bool haveStart = false;
         double startMs = 0.0;
         bool on = false;
@@ -167,6 +190,9 @@ private:
     std::vector<ClearedFault> recent_;
     int selectedKey_ = -1;
     double nowMs_ = 0.0;
+    bool connected_ = false;
+    LinkStatus link_{};
+    double linkWaitStartMs_ = 0.0;
 
     void pushCleared(int key, AlarmSeverity severity, std::string label, std::string signal,
                      std::string message, double value, double sinceMs, double clearedMs);

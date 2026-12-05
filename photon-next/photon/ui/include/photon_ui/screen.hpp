@@ -1,9 +1,9 @@
 #pragma once
 
-#include "photon/control.hpp"
 #include "photon_ui/analysis_workbook.hpp"
 #include "photon_ui/catalog.hpp"
 #include "photon_ui/custom_view.hpp"
+#include "photon/control.hpp"
 
 #include <cstdint>
 #include <limits>
@@ -65,6 +65,7 @@ public:
     const char* id() const override { return "dynamics"; }
     const char* label() const override { return "Dynamics"; }
     void draw(UiContext& ui) override;
+    void drawRaceValues(UiContext& ui);
 
 private:
     int imuIndex_ = 0;
@@ -95,6 +96,11 @@ public:
     const char* id() const override { return "mechanical"; }
     const char* label() const override { return "Mechanical"; }
     void draw(UiContext& ui) override;
+    void openDynamics() { wantDynamics_ = true; }
+
+private:
+    DynamicsScreen dynamics_;
+    bool wantDynamics_ = false;
 };
 
 class PduScreen final : public Screen {
@@ -114,40 +120,7 @@ public:
     void draw(UiContext& ui) override;
 
 private:
-    std::uint64_t replayMs_ = 0;
-    bool showScene_ = true;
-    bool showVideo_ = true;
     float sceneFraction_ = 0.5f;
-};
-
-class Scene3dScreen final : public Screen {
-public:
-    const char* id() const override { return "scene3d"; }
-    const char* label() const override { return "3D"; }
-    void draw(UiContext& ui) override;
-};
-
-class TrackSimScreen final : public Screen {
-public:
-    const char* id() const override { return "tracksim"; }
-    const char* label() const override { return "Track Sim"; }
-    void draw(UiContext& ui) override;
-
-private:
-    bool pickedDefault_ = false;
-    int trackIndex_ = 0;
-    int budgetMin_ = 6;
-    int budgetSec_ = 40;
-    float budgetS_ = 400.0f;
-    bool useMph_ = true;
-    bool debouncePending_ = false;
-    double debounceUntilS_ = 0.0;
-    double lastMeasurePollS_ = -10.0;
-
-    void syncBudgetFromParts();
-    void syncPartsFromBudget();
-    void queueSolve();
-    void sendSolve(UiContext& ui);
 };
 
 class CanScreen final : public Screen {
@@ -158,57 +131,6 @@ public:
 
 private:
     char search_[128]{};
-};
-
-class NetworkScreen final : public Screen {
-public:
-    const char* id() const override { return "network"; }
-    const char* label() const override { return "Network"; }
-    void draw(UiContext& ui) override;
-
-private:
-    int sourceIndex_ = 1;
-    char host_[64] = "127.0.0.1";
-    int port_ = 6500;
-    char path_[512] = "";
-    char url_[128] = "ws://127.0.0.1:8765";
-    int pcanChannel_ = 1;
-    int pcanBaudIndex_ = 1;
-    bool pcanListenOnly_ = true;
-    bool hydrated_ = false;
-    ctrl::SourceKind syncedSource_ = ctrl::SourceKind::None;
-    std::string syncedHost_;
-    std::uint16_t syncedPort_ = 0;
-    std::string syncedPath_;
-    int dbcIndex_ = 0;
-    char dbcPath_[512] = "";
-    std::string syncedDbcId_;
-    std::string syncedDbcPath_;
-};
-
-class AnalysisRuntime;
-
-class AnalysisScreen final : public Screen {
-public:
-    AnalysisScreen();
-    ~AnalysisScreen() override;
-    AnalysisScreen(const AnalysisScreen&) = delete;
-    AnalysisScreen& operator=(const AnalysisScreen&) = delete;
-
-    const char* id() const override { return "analysis"; }
-    const char* label() const override { return "Analysis"; }
-    void draw(UiContext& ui) override;
-    void onPlayOrLive() override;
-
-    AnalysisRuntime* runtime() { return runtime_.get(); }
-    const AnalysisRuntime* runtime() const { return runtime_.get(); }
-    void attachTransport(Client& client);
-
-    struct State;
-
-private:
-    std::unique_ptr<AnalysisRuntime> runtime_;
-    std::unique_ptr<State> state_;
 };
 
 void drawStubScreen(const char* title, const char* body);

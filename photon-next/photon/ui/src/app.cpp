@@ -4,7 +4,6 @@
 #include "photon_ui/clock_format.hpp"
 #include "photon_ui/custom_view.hpp"
 #include "photon_ui/gl_api.hpp"
-#include "photon_ui/page_url.hpp"
 #include "photon_ui/platform.hpp"
 #include "photon_ui/scene3d.hpp"
 #include "photon_ui/theme.hpp"
@@ -27,13 +26,13 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
-#include <span>
 #include <cstring>
+#include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #ifdef __EMSCRIPTEN__
+// clang-format off
 EM_JS(void, photon_copy_screen_param, (char* buf, int n), {
     var params = new URLSearchParams(window.location.search);
     var s = params.get("screen");
@@ -77,6 +76,7 @@ EM_JS(void, photon_agent_link_copy, (), {
 });
 
 EM_JS(int, photon_agent_link_status, (), { return Module.photonAgentLink | 0; });
+// clang-format on
 #else
 extern "C" void photon_copy_screen_param(char* buf, int n);
 #endif
@@ -99,97 +99,15 @@ void drawAgentLink(ImVec2 size) {
 }
 #endif
 
-const char* timelineLabel(std::uint8_t mode) {
-    switch (static_cast<proto::TimelineMode>(mode)) {
-        case proto::TimelineMode::Pause:
-            return "PAUSE";
-        case proto::TimelineMode::Play:
-            return "PLAY";
-        case proto::TimelineMode::Live:
-            return "LIVE";
-        case proto::TimelineMode::Buffering:
-            return "BUFFERING";
-        default:
-            return "----";
-    }
-}
-
-std::string_view baseName(std::string_view path) {
-    const auto slash = path.find_last_of("/\\");
-    if (slash == std::string_view::npos) {
-        return path;
-    }
-    return path.substr(slash + 1);
-}
-
-bool pathMentionsDay(const std::string& path, const ctrl::Message::DriveDay& day) {
-    if (path.empty()) {
-        return false;
-    }
-    if (!day.path.empty() && path == day.path) {
-        return true;
-    }
-    return !day.date.empty() && path.find(day.date) != std::string::npos;
-}
-
-bool liveFeed(const ClientArena& arena) {
-    if (arena.catalogPinned()) {
-        return false;
-    }
-    return arena.source == ctrl::SourceKind::DaqTcp || arena.source == ctrl::SourceKind::Pcan ||
-           arena.source == ctrl::SourceKind::Synthetic;
-}
-
-const ctrl::Message::DriveDay* replayDay(const ClientArena& arena) {
-    if (arena.source != ctrl::SourceKind::LogReplay) {
-        return nullptr;
-    }
-    for (const auto& day : arena.driveDays) {
-        if (pathMentionsDay(arena.sourcePath, day)) {
-            return &day;
-        }
-    }
-    return nullptr;
-}
-
-std::string sourceStatus(const ClientArena& arena, Client::State /*state*/) {
-    // Do not gate on HelloOk: adopt writes the source as soon as hello_ack
-    // arrives, and the label must stay visible across brief reconnects.
-    if (arena.catalogPinned()) {
-        std::string label = "Replay";
-        const auto day = localYmdFromUnixMs(arena.timeline().minTimeMs);
-        if (!day.empty()) {
-            label += " · ";
-            label += day;
-        }
-        return label;
-    }
-    if (liveFeed(arena)) {
-        std::string label = "Live";
-        const auto host = sourceDisplayHost(arena.sourceHost);
-        if (!host.empty()) {
-            label += " · ";
-            label += host;
-        }
-        return label;
-    }
-    if (arena.source == ctrl::SourceKind::LogReplay || !arena.sourcePath.empty()) {
-        std::string label = "Replay";
-        if (const auto* day = replayDay(arena)) {
-            label += " · ";
-            label += day->date;
-            return label;
-        }
-        if (!arena.sourcePath.empty()) {
-            label += " · ";
-            label += std::string(baseName(arena.sourcePath));
-        }
-        return label;
-    }
-    if (!arena.haveActiveSource) {
+// The live run on the server, or "--" before hello_ack.
+std::string sourceStatus(const ClientArena& arena, bool helloOk) {
+    if (!helloOk) {
         return "--";
     }
-    return std::string(ctrl::sourceName(arena.source));
+    if (arena.server.liveRun.empty()) {
+        return "No live run";
+    }
+    return "Live · " + arena.server.liveRun;
 }
 
 void formatClock(std::uint64_t ms, char* buf, std::size_t n) {
@@ -235,8 +153,17 @@ bool App::init() {
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
 
-    window_ = SDL_CreateWindow("photon", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1440, 900,
-                               SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+    int width = 1440, height = 900;
+    Uint32 windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+#ifndef __EMSCRIPTEN__
+    if (!nativePageOptions().capturePath.empty()) {
+        width = nativePageOptions().captureWidth;
+        height = nativePageOptions().captureHeight;
+        windowFlags |= SDL_WINDOW_HIDDEN;
+    }
+#endif
+    window_ = SDL_CreateWindow("photon", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
+                               windowFlags);
     if (window_ == nullptr) {
         std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         return false;
@@ -252,6 +179,8 @@ bool App::init() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImPlot::CreateContext();
+    ImPlot::GetInputMap().ZoomMod = ImGuiMod_Ctrl;
+    ImPlot::GetInputMap().OverrideMod = ImGuiMod_None;
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigDpiScaleFonts = true;
@@ -283,7 +212,8 @@ bool App::init() {
     // info.win exists only in an SDL built with its Windows video driver.
     SDL_SysWMinfo wminfo{};
     SDL_VERSION(&wminfo.version);
-    if (SDL_GetWindowWMInfo(window_, &wminfo) && wminfo.subsystem == SDL_SYSWM_WINDOWS) {
+    if (nativePageOptions().capturePath.empty() && SDL_GetWindowWMInfo(window_, &wminfo) &&
+        wminfo.subsystem == SDL_SYSWM_WINDOWS) {
         nativeHostAttach(wminfo.info.win.window);
     }
 #endif
@@ -292,24 +222,24 @@ bool App::init() {
     screens_.push_back(std::make_unique<PitScreen>());
     screens_.push_back(std::make_unique<DashboardScreen>());
     screens_.push_back(std::make_unique<PlotsScreen>());
-    screens_.push_back(std::make_unique<DynamicsScreen>());
     screens_.push_back(std::make_unique<MechanicalScreen>());
     screens_.push_back(std::make_unique<PduScreen>());
     screens_.push_back(std::make_unique<LiveViewScreen>());
-    screens_.push_back(std::make_unique<Scene3dScreen>());
-    screens_.push_back(std::make_unique<TrackSimScreen>());
     screens_.push_back(std::make_unique<CanScreen>());
-    screens_.push_back(std::make_unique<NetworkScreen>());
-    screens_.push_back(std::make_unique<AnalysisScreen>());
-    for (auto& screen : screens_) {
-        if (auto* analysis = dynamic_cast<AnalysisScreen*>(screen.get())) {
-            analysis->attachTransport(client_);
-            break;
-        }
-    }
-
     char want[32]{};
     photon_copy_screen_param(want, static_cast<int>(sizeof(want)));
+    if (std::strcmp(want, "dynamics") == 0) {
+        for (auto& screen : screens_)
+            if (auto* mechanical = dynamic_cast<MechanicalScreen*>(screen.get())) mechanical->openDynamics();
+        std::strcpy(want, "mechanical");
+    } else if (std::strcmp(want, "scene3d") == 0)
+        std::strcpy(want, "live");
+    else if (std::strcmp(want, "analysis") == 0)
+        std::strcpy(want, "plots");
+    else if (std::strcmp(want, "network") == 0) {
+        std::strcpy(want, "pit");
+        openConnection_ = true;
+    }
     if (want[0] != '\0') {
         for (int i = 0; i < static_cast<int>(screens_.size()); ++i) {
             if (std::strcmp(screens_[static_cast<std::size_t>(i)]->id(), want) == 0) {
@@ -372,20 +302,18 @@ void App::frame() {
             screen->onSessionChanged();
         }
     }
-    if (arena_.consumeIndexReady() && client_.helloOk() && !arena_.catalogPinned()) {
-        const auto& tl = arena_.timeline();
-        const auto mode = static_cast<ctrl::TimelineMode>(tl.mode);
-        if (mode != ctrl::TimelineMode::Play && mode != ctrl::TimelineMode::Live) {
-            client_.sendTimeline(ctrl::TimelineMode::Play, tl.cursorMs == 0 ? tl.minTimeMs : tl.cursorMs);
-        }
-    }
     client_.beginInterest();
     arena_.alarms().subscribe(client_);
     arena_.maybePrimeHistory(client_);
     const auto tlMode = static_cast<proto::TimelineMode>(arena_.timeline().mode);
     const bool playing = tlMode == proto::TimelineMode::Live || tlMode == proto::TimelineMode::Play;
+    // On Live the cursor follows the newest data and freezes when the car goes
+    // quiet, so ages measured against it never grow. Use the station clock.
+    const bool onLiveTimeline = tlMode == proto::TimelineMode::Live && !arena_.catalogPinned();
+    const double liveNow = onLiveTimeline ? arena_.liveNowMs() : 0.0;
     arena_.alarms().evaluate(arena_, client_.helloOk(), playing,
-                             static_cast<double>(arena_.timeline().cursorMs));
+                             liveNow > 0.0 ? liveNow : static_cast<double>(arena_.timeline().cursorMs));
+    arena_.alarms().updateLink(client_.helloOk(), onLiveTimeline, arena_.dataSilenceMs(), nowMs());
     if (arena_.signalMap().cellsMapped()) {
         arena_.refreshMappedCells();
     } else {
@@ -412,6 +340,24 @@ void App::frame() {
     client_.tick(nowMs());
 #endif
     flushPlotImageExport();
+#ifndef __EMSCRIPTEN__
+    if (!nativePageOptions().capturePath.empty() && ++captureFrame_ >= nativePageOptions().captureFrames) {
+        std::vector<unsigned char> pixels(static_cast<std::size_t>(fbW) * fbH * 4);
+        glReadPixels(0, 0, fbW, fbH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        const std::size_t stride = static_cast<std::size_t>(fbW) * 4;
+        for (int y = 0; y < fbH / 2; ++y)
+            std::swap_ranges(pixels.begin() + y * stride, pixels.begin() + (y + 1) * stride,
+                             pixels.begin() + (fbH - 1 - y) * stride);
+        SDL_Surface* surface =
+            SDL_CreateRGBSurfaceWithFormatFrom(pixels.data(), fbW, fbH, 32, fbW * 4, SDL_PIXELFORMAT_RGBA32);
+        if (surface) {
+            if (SDL_SaveBMP(surface, nativePageOptions().capturePath.c_str()) != 0)
+                std::fprintf(stderr, "Capture failed: %s\n", SDL_GetError());
+            SDL_FreeSurface(surface);
+        }
+        running_ = false;
+    }
+#endif
     SDL_GL_SwapWindow(window_);
 }
 
@@ -419,10 +365,10 @@ void App::drawShell() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                             ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoScrollbar |
-                             ImGuiWindowFlags_NoScrollWithMouse;
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                             ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus |
+                             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::Begin("##photon", nullptr, flags);
@@ -450,15 +396,11 @@ void App::drawShell() {
     ImGui::PopStyleVar();
     if (active_ >= 0 && active_ < static_cast<int>(screens_.size())) {
         screens_[static_cast<std::size_t>(active_)]->draw(ctx);
-        const char* sid = screens_[static_cast<std::size_t>(active_)]->id();
-        if (std::strcmp(sid, "scene3d") != 0 && std::strcmp(sid, "live") != 0 &&
-            std::strcmp(sid, "pit") != 0) {
-            hideMaps3d();
-        }
     }
+    finishMaps3dFrame();
     ImGui::EndChild();
-    ImGui::End();
     logDrawer_.drawExportPopup(ctx);
+    ImGui::End();
     const bool popupOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
     setMaps3dInteractive(!popupOpen);
     if (logDrawer_.exportDialogOpen() || mapsOverlayHoldOff()) {
@@ -471,11 +413,7 @@ void App::drawTitlebar(ImVec2 size) {
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     const ImVec2 p1 = ImVec2(p0.x + size.x, p0.y + size.y);
     draw->AddRectFilled(p0, p1, theme::u32(theme::titlebar()));
-    if (theme::mode() == theme::Mode::Falcon) {
-        draw->AddRectFilled(ImVec2(p0.x, p1.y - 2.0f), p1, theme::u32(theme::accent()));
-    } else {
-        draw->AddLine(ImVec2(p0.x, p1.y - 1.0f), ImVec2(p1.x, p1.y - 1.0f), theme::u32(theme::border()));
-    }
+    draw->AddLine(ImVec2(p0.x, p1.y - 1.0f), ImVec2(p1.x, p1.y - 1.0f), theme::u32(theme::border()));
 
     const ImVec2 pad = theme::kTitlebarPadding;
     const float btnH = size.y - pad.y * 2.0f;
@@ -484,52 +422,54 @@ void App::drawTitlebar(ImVec2 size) {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, theme::kFrameRounding);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 6.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
-    for (int i = 0; i < static_cast<int>(screens_.size()); ++i) {
-        const bool selected = i == active_;
-        if (selected) {
-            ImGui::PushStyleColor(ImGuiCol_Button, theme::withAlpha(theme::foreground(), 0.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::withAlpha(theme::foreground(), 0.06f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::withAlpha(theme::foreground(), 0.10f));
-            ImGui::PushStyleColor(ImGuiCol_Text, theme::foreground());
-        } else {
-            ImGui::PushStyleColor(ImGuiCol_Button, theme::withAlpha(theme::muted(), 0.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::withAlpha(theme::foreground(), 0.05f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::withAlpha(theme::foreground(), 0.08f));
-            ImGui::PushStyleColor(ImGuiCol_Text, theme::mutedFg());
+    const bool compact = size.x < 1300.0f;
+    if (compact) {
+        ImGui::SetNextItemWidth(180);
+        if (ImGui::BeginCombo("##screen-picker", screens_[static_cast<std::size_t>(active_)]->label())) {
+            for (int i = 0; i < static_cast<int>(screens_.size()); ++i) {
+                if (ImGui::Selectable(screens_[static_cast<std::size_t>(i)]->label(), i == active_)) {
+                    active_ = i;
+                }
+            }
+            ImGui::EndCombo();
         }
-        if (ImGui::Button(screens_[static_cast<std::size_t>(i)]->label(), ImVec2(0.0f, btnH))) {
-            active_ = i;
+    } else {
+        for (int i = 0; i < static_cast<int>(screens_.size()); ++i) {
+            const bool selected = i == active_;
+            if (selected) {
+                ImGui::PushStyleColor(ImGuiCol_Button, theme::withAlpha(theme::foreground(), 0.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::withAlpha(theme::foreground(), 0.06f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::withAlpha(theme::foreground(), 0.10f));
+                ImGui::PushStyleColor(ImGuiCol_Text, theme::foreground());
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Button, theme::withAlpha(theme::muted(), 0.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::withAlpha(theme::foreground(), 0.05f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::withAlpha(theme::foreground(), 0.08f));
+                ImGui::PushStyleColor(ImGuiCol_Text, theme::mutedFg());
+            }
+            if (ImGui::Button(screens_[static_cast<std::size_t>(i)]->label(), ImVec2(0.0f, btnH))) {
+                active_ = i;
+            }
+            if (selected) {
+                const ImVec2 a = ImGui::GetItemRectMin();
+                const ImVec2 b = ImGui::GetItemRectMax();
+                draw->AddRectFilled(ImVec2(a.x, b.y - 2.0f), ImVec2(b.x, b.y), theme::u32(theme::chrome()));
+            }
+            ImGui::PopStyleColor(4);
+            ImGui::SameLine();
         }
-        if (selected) {
-            const ImVec2 a = ImGui::GetItemRectMin();
-            const ImVec2 b = ImGui::GetItemRectMax();
-            draw->AddRectFilled(ImVec2(a.x, b.y - 2.0f), ImVec2(b.x, b.y), theme::u32(theme::chrome()));
-        }
-        ImGui::PopStyleColor(4);
-        ImGui::SameLine();
     }
     ImGui::PopStyleVar(3);
     ImGui::EndGroup();
 
     const auto& tl = arena_.timeline();
-    const bool onLive = liveFeed(arena_);
     char clock[48];
-    formatClock(onLive ? liveTitlebarClockMs(tl.cursorMs) : arena_.displayCursorMs(), clock, sizeof(clock));
-    const auto* day = replayDay(arena_);
-    const std::string source = sourceStatus(arena_, client_.state());
-    const char* mode = timelineLabel(tl.mode);
-    const bool buffering = tl.mode == static_cast<std::uint8_t>(proto::TimelineMode::Buffering);
-    const bool showTransport = !onLive;
-    const bool showMode = !onLive || buffering;
-    const ImVec4 modeColor = buffering ? theme::warning() : theme::foreground();
+    formatClock(liveTitlebarClockMs(tl.cursorMs), clock, sizeof(clock));
+    const std::string source = sourceStatus(arena_, client_.helloOk());
 
     const float clusterGap = 8.0f;
-    const float liveW = 52.0f;
-    const float playW = 52.0f;
-    const float pauseW = 58.0f;
     const ImVec2 stateSz = ImGui::CalcTextSize(client_.stateLabel());
     const ImVec2 sourceSz = ImGui::CalcTextSize(source.c_str());
-    const ImVec2 modeSz = showMode ? ImGui::CalcTextSize(mode) : ImVec2(0.0f, 0.0f);
     const ctrl::CatalogSignal* antenna = findAntennaSignal(arena_);
     char antBuf[72];
     if (antenna != nullptr) {
@@ -546,130 +486,75 @@ void App::drawTitlebar(ImVec2 size) {
     }
     const ImVec2 antSz = ImGui::CalcTextSize(antBuf);
     const ImVec2 clockSz = ImGui::CalcTextSize(clock);
-    const ImVec2 indexSz = buffering ? ImGui::CalcTextSize("indexing log") : ImVec2(0.0f, 0.0f);
+    const bool onLive =
+        static_cast<proto::TimelineMode>(tl.mode) == proto::TimelineMode::Live && !arena_.catalogPinned();
+    const LinkStatus& link = arena_.alarms().link();
+    const std::string linkText = onLive ? linkLabel(link) : std::string();
+    const ImVec4 linkColor = link.health == LinkHealth::Stale ? theme::warning() : theme::danger();
+    const ImVec2 linkSz = linkText.empty() ? ImVec2(0.0f, 0.0f) : ImGui::CalcTextSize(linkText.c_str());
     const float themeW = 64.0f;
 #ifdef __EMSCRIPTEN__
     const float agentW = ImGui::CalcTextSize("Unavailable").x + ImGui::GetStyle().FramePadding.x * 2.0f;
 #else
     const float agentW = 0.0f;
 #endif
-    std::vector<std::string> dayChoices;
-    dayChoices.reserve(arena_.driveDays.size() + 8);
-    for (const auto& row : arena_.driveDays) {
-        if (isReplayLogDate(row.date)) {
-            dayChoices.push_back(row.date);
-        }
-    }
-    for (const auto& row : client_.historyCatalog()) {
-        if (row.maxMs <= row.minMs) {
-            continue;
-        }
-        const auto a = localYmdFromUnixMs(row.minMs);
-        const auto b = localYmdFromUnixMs(row.maxMs);
-        if (isReplayLogDate(a)) {
-            dayChoices.push_back(a);
-        }
-        if (isReplayLogDate(b) && b != a) {
-            dayChoices.push_back(b);
-        }
-    }
-    std::sort(dayChoices.begin(), dayChoices.end());
-    dayChoices.erase(std::unique(dayChoices.begin(), dayChoices.end()), dayChoices.end());
-    const std::string pinnedDay =
-        arena_.catalogPinned() ? localYmdFromUnixMs(arena_.timeline().minTimeMs) : std::string();
-    const float dayW = dayChoices.empty() ? 0.0f : 128.0f;
-    const float clusterW = (agentW > 0.0f ? agentW + clusterGap : 0.0f) + themeW + clusterGap +
-                           (dayW > 0.0f ? dayW + clusterGap : 0.0f) + liveW +
-                           (showTransport ? playW + pauseW + clusterGap : 0.0f) + clusterGap * 2.0f + clusterGap +
-                           stateSz.x + clusterGap + sourceSz.x + clusterGap + antSz.x +
-                           (showMode ? clusterGap + modeSz.x : 0.0f) +
-                           (buffering ? clusterGap + indexSz.x : 0.0f) + clusterGap + clockSz.x;
-    ImGui::SetCursorScreenPos(ImVec2(p1.x - clusterW - pad.x, p0.y + pad.y));
-    ImGui::BeginGroup();
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(clusterGap, 0.0f));
+    const float clusterW = (agentW > 0.0f ? agentW + clusterGap : 0.0f) + themeW + clusterGap + stateSz.x +
+                           ImGui::GetStyle().FramePadding.x * 2.0f + clusterGap + sourceSz.x + clusterGap +
+                           antSz.x + (linkText.empty() ? 0.0f : clusterGap + linkSz.x) + clusterGap +
+                           clockSz.x;
+    if (compact) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Controls")) ImGui::OpenPopup("##controls");
+        ImGui::SameLine();
+        if (ImGui::SmallButton(client_.stateLabel())) openConnection_ = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Connection settings");
 #ifdef __EMSCRIPTEN__
-    drawAgentLink(ImVec2(agentW, btnH));
-    ImGui::SameLine();
+        ImGui::SameLine();
+        drawAgentLink(ImVec2(agentW, btnH));
 #endif
-    theme::drawSwitcher(ImVec2(themeW, btnH));
-    if (!dayChoices.empty()) {
-        ImGui::SameLine();
-        const char* preview = onLive ? "Live"
-                                     : (day != nullptr ? day->date.c_str()
-                                                       : (!pinnedDay.empty() ? pinnedDay.c_str() : "Replay"));
-        ImGui::SetNextItemWidth(dayW);
-        if (ImGui::BeginCombo("##drive_day", preview)) {
-            if (ImGui::Selectable("Live", onLive)) {
-                client_.goLive();
-                arena_.setPreviewCursor(0, false);
-                for (auto& screen : screens_) {
-                    screen->onPlayOrLive();
-                }
-            }
-            for (const auto& date : dayChoices) {
-                const bool sel =
-                    (day != nullptr && day->date == date) || (!onLive && pinnedDay == date);
-                if (ImGui::Selectable(date.c_str(), sel)) {
-                    client_.playDate(date);
-                    arena_.setPreviewCursor(0, false);
-                    for (auto& screen : screens_) {
-                        screen->onPlayOrLive();
-                    }
-                }
-            }
-            ImGui::EndCombo();
+    }
+    const bool controlsOpen = compact && ImGui::BeginPopup("##controls");
+    if (!compact || controlsOpen) {
+        if (!compact) ImGui::SetCursorScreenPos(ImVec2(p1.x - clusterW - pad.x, p0.y + pad.y));
+        ImGui::BeginGroup();
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(clusterGap, 0.0f));
+#ifdef __EMSCRIPTEN__
+        if (!compact) {
+            drawAgentLink(ImVec2(agentW, btnH));
+            ImGui::SameLine();
         }
-    }
-    ImGui::SameLine();
-    if (onLive) {
-        ImGui::PushStyleColor(ImGuiCol_Button, theme::withAlpha(theme::primary(), 0.28f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::withAlpha(theme::primary(), 0.38f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::withAlpha(theme::primary(), 0.45f));
-    }
-    if (ImGui::Button("Live", ImVec2(liveW, btnH))) {
-        client_.goLive();
-        arena_.setPreviewCursor(0, false);
-        for (auto& screen : screens_) {
-            screen->onPlayOrLive();
+#endif
+        theme::drawSwitcher(ImVec2(themeW, btnH));
+        if (!compact) ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushStyleColor(ImGuiCol_Text, stateColor(client_.state()));
+        if (ImGui::SmallButton(client_.stateLabel())) openConnection_ = true;
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Connection settings");
+        if (!compact) ImGui::SameLine();
+        ImGui::TextColored(theme::primary(), "%s", source.c_str());
+        if (!compact) ImGui::SameLine();
+        ImGui::TextColored(antenna != nullptr ? theme::success() : theme::mutedFg(), "%s", antBuf);
+        if (!linkText.empty()) {
+            if (!compact) ImGui::SameLine();
+            ImGui::TextColored(linkColor, "%s", linkText.c_str());
         }
+        if (!compact) ImGui::SameLine();
+        ImGui::TextUnformatted(clock);
+        ImGui::PopStyleVar();
+        ImGui::EndGroup();
+        if (controlsOpen) ImGui::EndPopup();
     }
-    if (onLive) {
-        ImGui::PopStyleColor(3);
+    if (openConnection_) {
+        ImGui::OpenPopup("##connection");
+        openConnection_ = false;
     }
-    if (showTransport) {
-        ImGui::SameLine();
-        if (ImGui::Button("Play", ImVec2(playW, btnH))) {
-            client_.sendTimeline(ctrl::TimelineMode::Play, tl.cursorMs);
-            arena_.setPreviewCursor(0, false);
-            for (auto& screen : screens_) {
-                screen->onPlayOrLive();
-            }
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Pause", ImVec2(pauseW, btnH))) {
-            client_.sendTimeline(ctrl::TimelineMode::Pause, tl.cursorMs);
-        }
+    ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopup("##connection")) {
+        UiContext context{arena_, client_};
+        connection_.draw(context);
+        ImGui::EndPopup();
     }
-    ImGui::SameLine();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(stateColor(client_.state()), "%s", client_.stateLabel());
-    ImGui::SameLine();
-    ImGui::TextColored(theme::primary(), "%s", source.c_str());
-    ImGui::SameLine();
-    ImGui::TextColored(antenna != nullptr ? theme::success() : theme::mutedFg(), "%s", antBuf);
-    if (showMode) {
-        ImGui::SameLine();
-        ImGui::TextColored(modeColor, "%s", mode);
-    }
-    if (buffering) {
-        ImGui::SameLine();
-        ImGui::TextColored(theme::warning(), "indexing log");
-    }
-    ImGui::SameLine();
-    ImGui::TextUnformatted(clock);
-    ImGui::PopStyleVar();
-    ImGui::EndGroup();
-
     ImGui::SetCursorScreenPos(ImVec2(p0.x, p1.y));
 }
 
