@@ -169,8 +169,31 @@ type frameSession struct {
 	// a backfill sets it to the time it started, so a replay always raises it.
 	rev int64
 
+	// replayTimes allocates a stable nanosecond for every occurrence of an
+	// original timestamp during offline replay. Historical TCP records can be
+	// interleaved or arrive out of order; remembering only a series' last row
+	// would overwrite an earlier occurrence when its millisecond returns.
+	// Live sessions leave this nil and keep the bounded last-row allocator.
+	replayTimes map[replayTimeKey]uint32
+
 	buf []byte // rows waiting for the next flush
 	n   int    // rows in buf
+}
+
+type replayTimeKey struct {
+	l    *frameLayout
+	page int16
+	tNS  int64
+}
+
+func (s *frameSession) frameTime(l *frameLayout, page int16, tNS int64) int64 {
+	if s.replayTimes == nil {
+		return l.bump(page, tNS)
+	}
+	key := replayTimeKey{l: l, page: page, tNS: tNS}
+	n := s.replayTimes[key]
+	s.replayTimes[key] = n + 1
+	return tNS + int64(n)
 }
 
 // newFrameSession starts a session for the server that started at startedAt.
@@ -275,7 +298,7 @@ func (s *frameSession) appendFrame(l *frameLayout, data []byte, tNS int64) {
 		return
 	}
 	b = append(b, ' ')
-	b = strconv.AppendInt(b, l.bump(page, tNS), 10)
+	b = strconv.AppendInt(b, s.frameTime(l, page, tNS), 10)
 	b = append(b, '\n')
 	s.buf = b
 	s.n++

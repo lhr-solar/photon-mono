@@ -128,8 +128,10 @@ func countChunk(path string) (chunkCounts, error) {
 // an unknown name, or a session skipped as recent, is settled before anything is
 // written. The second replays the selected records in one pass, with a fresh
 // decoder per session, as the live server starts one per run. The rows are the
-// ones the live server wrote for the same frames, so a rerun only rewrites the
-// same points. It does not close sink; the caller owns it.
+// same schema and values as live rows. Replay joins batches across old TCP-read
+// records and gives repeated milliseconds stable nanosecond offsets, including
+// when their frames arrive out of order. A rerun rewrites the same points. It
+// does not close sink; the caller owns it.
 func runBackfill(opts backfillOptions, sink lineSink) ([]backfillResult, error) {
 	now := opts.Now
 	if now == nil {
@@ -184,17 +186,21 @@ func runBackfill(opts backfillOptions, sink lineSink) ([]backfillResult, error) 
 		parts    []*part     // its parts with SplitGap
 		runFirst int         // the result of its first part
 		curRun   string
+		stream   *backfillStream
 	)
 	gap := opts.SplitGap.Milliseconds()
 	newSession := func(i int) *frameSession {
 		s := newFrameSessionID(results[i].SID, rowCounter{next: sink, rows: &results[i].Rows})
 		s.rev = rev
+		s.replayTimes = make(map[replayTimeKey]uint32)
 		return s
 	}
 	finishRun := func() {
 		if can == nil {
 			return
 		}
+		stream.finish()
+		can.repaired += stream.repaired
 		if gap > 0 {
 			for _, pt := range parts {
 				pt.fs.finish()
@@ -206,7 +212,7 @@ func runBackfill(opts backfillOptions, sink lineSink) ([]backfillResult, error) 
 		results[runFirst].Frames = int64(can.dec.Stats.Frames)
 		results[runFirst].BadClock = int64(can.badClock)
 		results[runFirst].Repaired = int64(can.repaired)
-		can, parts = nil, parts[:0]
+		can, stream, parts = nil, nil, parts[:0]
 	}
 	startRun := func(i int) error {
 		cfg := opts.CAN
@@ -264,12 +270,13 @@ func runBackfill(opts backfillOptions, sink lineSink) ([]backfillResult, error) 
 			if err := startRun(i); err != nil {
 				return err
 			}
+			stream = &backfillStream{emit: can.decodeAt}
 		}
 		results[runFirst].Records++
 		// The live check runs from the clock at decode time, a moment after the
 		// buffer was written. The write time is cut to whole seconds, so add one
 		// to get back to that moment.
-		can.decodeAt(payload, time.Unix(int64(writeUnix), 0).Add(time.Second))
+		stream.feed(payload, time.Unix(int64(writeUnix), 0).Add(time.Second))
 		return nil
 	})
 	finishRun()
