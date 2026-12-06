@@ -2,9 +2,22 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace photon::ui {
+
+// One signal of the catalog as the client keeps it. id is the client id (server
+// catalog index + 1; 0 means unmapped); messageId is the CAN ID of its message.
+struct SignalInfo {
+    std::uint32_t id = 0;
+    std::uint32_t messageId = 0;
+    std::string message;
+    std::string name;
+    std::string unit;
+    double min = 0.0;
+    double max = 0.0;
+};
 
 // Synthetic fallback signals. They sit far above the catalog range (client id =
 // catalog index + 1), so they never collide with a server signal.

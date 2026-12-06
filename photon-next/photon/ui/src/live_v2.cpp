@@ -24,7 +24,7 @@ CatalogTable buildCatalogTable(const ctrl2::Catalog& catalog) {
                 ++table.duplicates;
                 continue;
             }
-            ctrl::CatalogSignal row;
+            SignalInfo row;
             row.id = id;
             row.messageId = msg.id;
             row.message = msg.name;
@@ -45,8 +45,8 @@ CatalogTable buildCatalogTable(const ctrl2::Catalog& catalog) {
     return table;
 }
 
-std::unordered_map<std::uint32_t, std::uint32_t> remapIds(const std::vector<ctrl::CatalogSignal>& from,
-                                                          const std::vector<ctrl::CatalogSignal>& to) {
+std::unordered_map<std::uint32_t, std::uint32_t> remapIds(const std::vector<SignalInfo>& from,
+                                                          const std::vector<SignalInfo>& to) {
     std::unordered_map<std::string, std::uint32_t> newIdByName;
     newIdByName.reserve(to.size());
     for (const auto& sig : to) {

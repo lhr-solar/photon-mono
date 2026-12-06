@@ -1,6 +1,6 @@
 #pragma once
 
-#include "photon/control.hpp"
+#include "photon_ui/catalog.hpp"
 #include "photon/control_v2.hpp"
 #include "photon_ui/analysis_runtime.hpp"
 #include "photon_ui/tile_cache.hpp"
@@ -129,9 +129,9 @@ void ensureAnalysisWorkbook(AnalysisWorkbook& doc);
 CustomView& activeAnalysisView(AnalysisWorkbook& doc);
 const CustomView& activeAnalysisView(const AnalysisWorkbook& doc);
 
-bool sameAnalysisSignal(const ViewSignal& src, const ctrl::CatalogSignal& sig);
-ViewSignal viewSignalFromCatalog(const ctrl::CatalogSignal& sig);
-void resolveAnalysisSignals(AnalysisWorkbook& doc, const std::vector<ctrl::CatalogSignal>& catalog);
+bool sameAnalysisSignal(const ViewSignal& src, const SignalInfo& sig);
+ViewSignal viewSignalFromCatalog(const SignalInfo& sig);
+void resolveAnalysisSignals(AnalysisWorkbook& doc, const std::vector<SignalInfo>& catalog);
 std::vector<std::uint32_t> collectWorkbookSignalIds(const AnalysisWorkbook& doc);
 
 void upsertPrimaryBinding(AnalysisWorkbook& doc, const AnalysisRunBinding& bind);

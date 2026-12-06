@@ -146,7 +146,7 @@ void ClientArena::clearTelemetry() {
         ring.hasLatest = false;
     }
     tiles_.clearRingOldest();
-    timeline_ = proto::TimelineStatus{};
+    timeline_ = TimelineStatus{};
     alarms_.resetRuntime();
     mapsResetPulse_ = true;
     resetLinkClock();
@@ -277,7 +277,7 @@ void ClientArena::setLiveCursor(std::uint64_t serverNowMs) {
             oldest = std::min(oldest, static_cast<std::uint64_t>(ts));
         }
     }
-    timeline_.mode = static_cast<std::uint8_t>(proto::TimelineMode::Live);
+    timeline_.mode = static_cast<std::uint8_t>(TimelineMode::Live);
     timeline_.cursorMs = serverNowMs;
     timeline_.minTimeMs = oldest;
     timeline_.maxTimeMs = serverNowMs;
@@ -501,7 +501,7 @@ void ClientArena::pinRun(const ctrl2::Run& run) {
     // Start at the beginning so Play walks the run. Pinning at the end would leave
     // the playhead at the last sample, paused.
     timeline_.cursorMs = start != 0 ? start : end;
-    timeline_.mode = static_cast<std::uint8_t>(proto::TimelineMode::Play);
+    timeline_.mode = static_cast<std::uint8_t>(TimelineMode::Play);
     pinnedPlayWallMs_ = 0.0;
     setPreviewCursor(0, false);
     setVideoFollowMs(timeline_.cursorMs);
@@ -529,7 +529,7 @@ void ClientArena::unpinRun() {
     pinnedPlayWallMs_ = 0.0;
     sessionFollowPulse_ = true;
     // Back to the live clock; the next tick sets the live cursor.
-    timeline_.mode = static_cast<std::uint8_t>(proto::TimelineMode::Live);
+    timeline_.mode = static_cast<std::uint8_t>(TimelineMode::Live);
     timeline_.cursorMs = wallMs();
     timeline_.minTimeMs = 0;
     timeline_.maxTimeMs = 0;
@@ -561,7 +561,7 @@ double ClientArena::dataSilenceMs() const {
     return since > 0.0 ? since : 0.0;
 }
 
-void ClientArena::applyPinnedTimeline(proto::TimelineMode mode, std::uint64_t cursorMs) {
+void ClientArena::applyPinnedTimeline(TimelineMode mode, std::uint64_t cursorMs) {
     if (!pinned_) {
         return;
     }
@@ -574,7 +574,7 @@ void ClientArena::applyPinnedTimeline(proto::TimelineMode mode, std::uint64_t cu
     timeline_.cursorMs = cursorMs;
     timeline_.mode = static_cast<std::uint8_t>(mode);
     setVideoFollowMs(cursorMs);
-    if (mode != proto::TimelineMode::Play) {
+    if (mode != TimelineMode::Play) {
         pinnedPlayWallMs_ = 0.0;
     }
     setPreviewCursor(0, false);
@@ -584,7 +584,7 @@ void ClientArena::tickPinnedPlayback(double nowMs) {
     if (!pinned_) {
         return;
     }
-    if (static_cast<proto::TimelineMode>(timeline_.mode) != proto::TimelineMode::Play) {
+    if (static_cast<TimelineMode>(timeline_.mode) != TimelineMode::Play) {
         pinnedPlayWallMs_ = 0.0;
         return;
     }
@@ -602,7 +602,7 @@ void ClientArena::tickPinnedPlayback(double nowMs) {
     if (timeline_.maxTimeMs != 0 && next >= timeline_.maxTimeMs) {
         timeline_.cursorMs = timeline_.maxTimeMs;
         setVideoFollowMs(timeline_.maxTimeMs);
-        timeline_.mode = static_cast<std::uint8_t>(proto::TimelineMode::Pause);
+        timeline_.mode = static_cast<std::uint8_t>(TimelineMode::Pause);
         pinnedPlayWallMs_ = 0.0;
         return;
     }

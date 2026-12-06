@@ -89,12 +89,12 @@ void formatSignalValue(char* buf, std::size_t size, double value, std::string_vi
 struct CatalogMessage {
     std::uint32_t canId = 0;
     std::string name;
-    std::vector<const ctrl::CatalogSignal*> signals;
+    std::vector<const SignalInfo*> signals;
 };
 
-std::vector<CatalogMessage> groupCatalog(const std::vector<ctrl::CatalogSignal>& catalog) {
+std::vector<CatalogMessage> groupCatalog(const std::vector<SignalInfo>& catalog) {
     std::map<std::uint32_t, CatalogMessage> byId;
-    for (const ctrl::CatalogSignal& sig : catalog) {
+    for (const SignalInfo& sig : catalog) {
         CatalogMessage& msg = byId[sig.messageId];
         msg.canId = sig.messageId;
         if (msg.name.empty()) {
@@ -141,7 +141,7 @@ void CanScreen::draw(UiContext& ui) {
         for (const CatalogMessage& msg : messages) {
             bool show = containsI(msg.name, filter) || idMatches(msg.canId, filter);
             if (!show) {
-                for (const ctrl::CatalogSignal* sig : msg.signals) {
+                for (const SignalInfo* sig : msg.signals) {
                     if (containsI(sig->name, filter)) {
                         show = true;
                         break;
@@ -165,7 +165,7 @@ void CanScreen::draw(UiContext& ui) {
             if (open) {
                 std::vector<std::uint32_t> ids;
                 ids.reserve(msg.signals.size());
-                for (const ctrl::CatalogSignal* sig : msg.signals) {
+                for (const SignalInfo* sig : msg.signals) {
                     ids.push_back(sig->id);
                 }
                 ui.client.ensureSubscribed(ids);
@@ -179,7 +179,7 @@ void CanScreen::draw(UiContext& ui) {
                     ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 1.1f);
                     ImGui::TableSetupColumn("Age", ImGuiTableColumnFlags_WidthFixed, 72.0f);
                     ImGui::TableHeadersRow();
-                    for (const ctrl::CatalogSignal* sig : msg.signals) {
+                    for (const SignalInfo* sig : msg.signals) {
                         if (!filter.empty() && !containsI(sig->name, filter) && !containsI(msg.name, filter) &&
                             !idMatches(msg.canId, filter)) {
                             continue;

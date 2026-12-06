@@ -3,7 +3,6 @@
 #include "photon_ui/analysis_workbook.hpp"
 #include "photon_ui/catalog.hpp"
 #include "photon_ui/custom_view.hpp"
-#include "photon/control.hpp"
 
 #include <cstdint>
 #include <limits>

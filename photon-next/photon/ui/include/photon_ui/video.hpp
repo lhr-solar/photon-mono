@@ -1,9 +1,9 @@
 #pragma once
 
 #include "imgui.h"
-#include "photon/protocol.hpp"
 #include "photon/video_index.hpp"
 #include "photon_ui/arena.hpp"
+#include "photon_ui/video_flags.hpp"
 
 #include <cstdint>
 #include <span>

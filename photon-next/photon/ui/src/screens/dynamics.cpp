@@ -268,7 +268,7 @@ void DynamicsScreen::draw(UiContext& ui) {
     imuIndex_ = clampGgImuIndex(imuIndex_);
     const GgImu& imu = kGgImus[imuIndex_];
 
-    const ctrl::CatalogSignal* antenna = findAntennaSignal(ui.arena);
+    const SignalInfo* antenna = findAntennaSignal(ui.arena);
     if (antenna != nullptr && antenna->id != 0) {
         ui.client.ensureSubscribed(std::vector<std::uint32_t>{antenna->id});
     }

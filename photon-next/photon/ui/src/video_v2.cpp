@@ -1,6 +1,5 @@
 #include "photon_ui/video_v2.hpp"
 
-#include "photon/protocol.hpp"
 #include "photon_ui/clock_format.hpp"
 
 #include <cmath>
@@ -119,10 +118,10 @@ void VideoAssembler::reset() {
 std::uint8_t decoderFlags(std::uint8_t chunkFlags) {
     std::uint8_t out = 0;
     if ((chunkFlags & proto2::kVideoKeyframe) != 0) {
-        out |= proto::kVideoFlagKeyframe;
+        out |= kVideoFlagKeyframe;
     }
     if ((chunkFlags & proto2::kVideoConfig) != 0) {
-        out |= proto::kVideoFlagConfig;
+        out |= kVideoFlagConfig;
     }
     return out;
 }

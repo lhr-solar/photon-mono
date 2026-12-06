@@ -19,8 +19,8 @@ namespace {
 
 constexpr int kChannels = 17;
 
-const ctrl::CatalogSignal* findNamed(const ClientArena& arena, const char* message, const char* name) {
-    for (const ctrl::CatalogSignal& cat : arena.signalCatalog) {
+const SignalInfo* findNamed(const ClientArena& arena, const char* message, const char* name) {
+    for (const SignalInfo& cat : arena.signalCatalog) {
         if (cat.message == message && cat.name == name) {
             return &cat;
         }
@@ -55,13 +55,13 @@ struct Channel {
 }  // namespace
 
 void PduScreen::draw(UiContext& ui) {
-    const ctrl::CatalogSignal* idx = findNamed(ui.arena, "PDU_Status_Arr", "HSS_Channel_idx");
-    const ctrl::CatalogSignal* volts = findNamed(ui.arena, "PDU_Status_Arr", "HSS_Measured_Voltage");
-    const ctrl::CatalogSignal* amps = findNamed(ui.arena, "PDU_Status_Arr", "HSS_Measured_Current");
-    const ctrl::CatalogSignal* enabled = findNamed(ui.arena, "PDU_Status_Arr", "HSS_Enabled");
-    const ctrl::CatalogSignal* fault = findNamed(ui.arena, "PDU_Status_Arr", "HSS_Fault");
+    const SignalInfo* idx = findNamed(ui.arena, "PDU_Status_Arr", "HSS_Channel_idx");
+    const SignalInfo* volts = findNamed(ui.arena, "PDU_Status_Arr", "HSS_Measured_Voltage");
+    const SignalInfo* amps = findNamed(ui.arena, "PDU_Status_Arr", "HSS_Measured_Current");
+    const SignalInfo* enabled = findNamed(ui.arena, "PDU_Status_Arr", "HSS_Enabled");
+    const SignalInfo* fault = findNamed(ui.arena, "PDU_Status_Arr", "HSS_Fault");
     std::vector<std::uint32_t> ids;
-    for (const ctrl::CatalogSignal* sig : {idx, volts, amps, enabled, fault}) {
+    for (const SignalInfo* sig : {idx, volts, amps, enabled, fault}) {
         if (sig != nullptr && sig->id != 0) {
             ids.push_back(sig->id);
         }

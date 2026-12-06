@@ -112,7 +112,7 @@ bool parseFormulaSpec(std::string_view expr, AnalysisFormulaSpec* out) {
     return true;
 }
 
-void resolveFormulaIds(AnalysisFormulaSpec* spec, const std::vector<ctrl::CatalogSignal>& catalog) {
+void resolveFormulaIds(AnalysisFormulaSpec* spec, const std::vector<SignalInfo>& catalog) {
     if (spec == nullptr) {
         return;
     }

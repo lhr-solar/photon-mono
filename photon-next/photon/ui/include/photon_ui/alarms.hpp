@@ -1,7 +1,7 @@
 #pragma once
 
-#include "photon/control.hpp"
 
+#include "photon_ui/catalog.hpp"
 #include "imgui.h"
 
 #include <cstdint>
@@ -137,7 +137,7 @@ public:
 
     void resetResolve();
     void resetRuntime();
-    void resolve(const std::vector<ctrl::CatalogSignal>& catalog, ClientArena& arena);
+    void resolve(const std::vector<SignalInfo>& catalog, ClientArena& arena);
     void subscribe(Client& client) const;
     void evaluate(const ClientArena& arena, bool connected, bool playing, double nowMs);
     // live: timeline is on Live (not replay). silenceMs: wall time since any

@@ -1,6 +1,6 @@
 # Protocol v2
 
-**Status:** draft, 2026-11-22. Replaces [protocol v1](protocol.md) when the Go server becomes the only
+**Status:** draft, 2026-11-22. Replaced protocol v1 (removed 2026-12-05) when the Go server became the only
 backend ([architecture-v2.md](architecture-v2.md)).
 
 One WebSocket per client at `/v2`. Text frames carry JSON control messages; binary frames carry data.

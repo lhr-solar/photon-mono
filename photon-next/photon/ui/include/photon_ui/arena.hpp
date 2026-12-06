@@ -1,8 +1,7 @@
 #pragma once
 
-#include "photon/control.hpp"
+#include "photon_ui/timeline.hpp"
 #include "photon/control_v2.hpp"
-#include "photon/protocol.hpp"
 #include "photon_ui/alarms.hpp"
 #include "photon_ui/catalog.hpp"
 #include "photon_ui/live_v2.hpp"
@@ -132,7 +131,7 @@ public:
     void pinRun(const ctrl2::Run& run);
     void unpinRun();
     // A local playhead for the pinned run (scrub and play/pause). Clamped to the run.
-    void applyPinnedTimeline(proto::TimelineMode mode, std::uint64_t cursorMs);
+    void applyPinnedTimeline(TimelineMode mode, std::uint64_t cursorMs);
     // Advances the pinned playhead by the wall time since the last call.
     void tickPinnedPlayback(double nowMs);
     // Points the arena's TileCache at the run it should show: the pinned run, or
@@ -168,7 +167,7 @@ public:
 
     const std::unordered_map<std::uint32_t, SignalRing>& rings() const { return rings_; }
     const std::vector<GapSpan>& gaps() const { return gaps_; }
-    const proto::TimelineStatus& timeline() const { return timeline_; }
+    const TimelineStatus& timeline() const { return timeline_; }
     void setPreviewCursor(std::uint64_t cursorMs, bool on) {
         previewCursor_ = on;
         previewCursorMs_ = cursorMs;
@@ -179,7 +178,7 @@ public:
     void clearVideoFollow() { videoFollowMs_ = 0; }
     std::uint64_t videoFollowMs() const { return videoFollowMs_; }
     bool timelineIsLive() const {
-        return timeline_.mode == static_cast<std::uint8_t>(proto::TimelineMode::Live);
+        return timeline_.mode == static_cast<std::uint8_t>(TimelineMode::Live);
     }
     std::uint64_t displayCursorMs() const {
         // Plot scrub sets a local preview; live gauges must not follow it while
@@ -237,7 +236,7 @@ public:
     ServerInfo server;
     std::vector<std::string> features;
     std::vector<ctrl2::Run> runs;  // runs_list reply, newest first
-    std::vector<ctrl::CatalogSignal> signalCatalog;  // id = catalog index + 1
+    std::vector<SignalInfo> signalCatalog;  // id = catalog index + 1
     std::vector<SignalExtra> signalExtra;            // parallel to signalCatalog
     std::vector<std::string> catalogBuses;
     std::string catalogSha;
@@ -248,7 +247,7 @@ private:
     SignalMap signalMap_;
     AlarmEngine alarms_;
     std::unordered_map<std::uint32_t, SignalRing> rings_;
-    proto::TimelineStatus timeline_{};
+    TimelineStatus timeline_{};
     std::uint64_t previewCursorMs_ = 0;
     bool previewCursor_ = false;
     std::uint64_t videoFollowMs_ = 0;

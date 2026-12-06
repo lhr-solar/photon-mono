@@ -1,6 +1,6 @@
 #pragma once
 
-#include "photon/control.hpp"
+#include "photon_ui/catalog.hpp"
 #include "photon_ui/analysis_runtime.hpp"
 #include "photon_ui/analysis_workbook.hpp"
 #include "photon_ui/tile_cache.hpp"
@@ -35,7 +35,7 @@ inline constexpr const char* kAnalysisEventThreshold = "threshold";
 inline constexpr const char* kAnalysisEventManual = "manual";
 
 bool parseFormulaSpec(std::string_view expr, AnalysisFormulaSpec* out);
-void resolveFormulaIds(AnalysisFormulaSpec* spec, const std::vector<ctrl::CatalogSignal>& catalog);
+void resolveFormulaIds(AnalysisFormulaSpec* spec, const std::vector<SignalInfo>& catalog);
 double applyFormulaOp(char op, double a, double b);
 AnalysisFormulaResult evaluateFormula(const AnalysisBoundRun& run, const AnalysisFormulaSpec& spec,
                                       std::uint64_t fromMs, std::uint64_t toMs);

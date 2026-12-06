@@ -593,7 +593,7 @@ const CustomView& activeAnalysisView(const AnalysisWorkbook& doc) {
 namespace {
 
 // Name match only: CAN message id plus signal name, or message name plus signal name.
-bool sameAnalysisName(const ViewSignal& src, const ctrl::CatalogSignal& sig) {
+bool sameAnalysisName(const ViewSignal& src, const SignalInfo& sig) {
     if (src.messageId != 0 && sig.messageId != 0 && !src.signalName.empty()) {
         return src.messageId == sig.messageId && src.signalName == sig.name;
     }
@@ -603,14 +603,14 @@ bool sameAnalysisName(const ViewSignal& src, const ctrl::CatalogSignal& sig) {
 
 }  // namespace
 
-bool sameAnalysisSignal(const ViewSignal& src, const ctrl::CatalogSignal& sig) {
+bool sameAnalysisSignal(const ViewSignal& src, const SignalInfo& sig) {
     if (sameAnalysisName(src, sig)) {
         return true;
     }
     return src.id != 0 && src.id == sig.id;
 }
 
-ViewSignal viewSignalFromCatalog(const ctrl::CatalogSignal& sig) {
+ViewSignal viewSignalFromCatalog(const SignalInfo& sig) {
     ViewSignal src;
     src.id = sig.id;
     src.messageId = sig.messageId;
@@ -620,21 +620,21 @@ ViewSignal viewSignalFromCatalog(const ctrl::CatalogSignal& sig) {
     return src;
 }
 
-void resolveAnalysisSignals(AnalysisWorkbook& doc, const std::vector<ctrl::CatalogSignal>& catalog) {
+void resolveAnalysisSignals(AnalysisWorkbook& doc, const std::vector<SignalInfo>& catalog) {
     for (CustomView& view : doc.views) {
         for (ViewCell& cell : view.cells) {
             for (ViewSignal& src : cell.sources) {
                 // Names first, across the whole catalog. The stored id is only a
                 // fallback, because a new sha renumbers the ids.
-                const ctrl::CatalogSignal* hit = nullptr;
-                for (const ctrl::CatalogSignal& sig : catalog) {
+                const SignalInfo* hit = nullptr;
+                for (const SignalInfo& sig : catalog) {
                     if (sameAnalysisName(src, sig)) {
                         hit = &sig;
                         break;
                     }
                 }
                 if (hit == nullptr && src.id != 0) {
-                    for (const ctrl::CatalogSignal& sig : catalog) {
+                    for (const SignalInfo& sig : catalog) {
                         if (sig.id == src.id) {
                             hit = &sig;
                             break;

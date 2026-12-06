@@ -624,8 +624,8 @@ void VideoDecoder::pushToRing(std::uint64_t timestampMs, std::uint8_t flags, std
         liveIgnoreOlderThanMs_ = 0;
     }
     if (mode_ == vidx::PlaybackMode::Live) {
-        const bool key = (flags & proto::kVideoFlagKeyframe) != 0;
-        const bool cfg = (flags & proto::kVideoFlagConfig) != 0;
+        const bool key = (flags & kVideoFlagKeyframe) != 0;
+        const bool cfg = (flags & kVideoFlagConfig) != 0;
         const bool pic = !cfg;
         if (key) {
             if (lastLiveKeyMs_ != 0 && timestampMs < lastLiveKeyMs_) {
@@ -667,7 +667,7 @@ void VideoDecoder::pushToRing(std::uint64_t timestampMs, std::uint8_t flags, std
     // Locate used to stamp every NAL with GOP startMs. Cursor Play then either
     // held P-frames forever or dumped them in one tick (one last still).
     std::uint64_t stamp = timestampMs;
-    if ((flags & proto::kVideoFlagConfig) != 0) {
+    if ((flags & kVideoFlagConfig) != 0) {
         // Live pictures ride a synthetic 33 ms timeline, so a config NAL that
         // kept its wall-clock stamp would sort after the pictures it belongs
         // in front of and stall the paced release on that NAL.
@@ -696,7 +696,7 @@ void VideoDecoder::pushToRing(std::uint64_t timestampMs, std::uint8_t flags, std
         }
         stamp = nextPicMs_;
     }
-    if (playback_.replayWindowOn() && (flags & proto::kVideoFlagConfig) == 0 &&
+    if (playback_.replayWindowOn() && (flags & kVideoFlagConfig) == 0 &&
         !playback_.videoInReplayWindow(stamp)) {
         return;
     }
@@ -759,14 +759,14 @@ void VideoDecoder::reenterAt(std::uint64_t keyframeVideoMs, std::uint64_t feedUp
         }
         vidx::BufferedNal cfg;
         cfg.videoMs = cfgTs;
-        cfg.flags = proto::kVideoFlagConfig;
+        cfg.flags = kVideoFlagConfig;
         cfg.nal = blob;
         submit(cfg);
     };
     submitBlob(playback_.sps());
     submitBlob(playback_.pps());
     std::size_t from = start;
-    while (from > 0 && (ring_.nals()[from - 1].flags & proto::kVideoFlagConfig) != 0) {
+    while (from > 0 && (ring_.nals()[from - 1].flags & kVideoFlagConfig) != 0) {
         --from;
     }
     releasedSeq_ = 0;
@@ -778,8 +778,8 @@ void VideoDecoder::reenterAt(std::uint64_t keyframeVideoMs, std::uint64_t feedUp
             if (buffered.videoMs > feedUpToMs) {
                 break;
             }
-            if (keyOnly && (buffered.flags & proto::kVideoFlagConfig) == 0 &&
-                (buffered.flags & proto::kVideoFlagKeyframe) == 0) {
+            if (keyOnly && (buffered.flags & kVideoFlagConfig) == 0 &&
+                (buffered.flags & kVideoFlagKeyframe) == 0) {
                 break;
             }
         }
@@ -893,7 +893,7 @@ void VideoDecoder::syncToCursor(ClientArena& arena) {
         bool haveDelta = false;
         for (std::size_t i = static_cast<std::size_t>(kf) + 1; i < ring_.nals().size(); ++i) {
             const std::uint8_t flags = ring_.nals()[i].flags;
-            if ((flags & proto::kVideoFlagKeyframe) == 0 && (flags & proto::kVideoFlagConfig) == 0) {
+            if ((flags & kVideoFlagKeyframe) == 0 && (flags & kVideoFlagConfig) == 0) {
                 haveDelta = true;
                 break;
             }

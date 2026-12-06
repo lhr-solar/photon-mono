@@ -1,7 +1,6 @@
 #include "photon_ui/scene3d.hpp"
 
 #include "photon/interp.hpp"
-#include "photon/protocol.hpp"
 #include "photon_ui/gl3d/model.hpp"
 #include "photon_ui/gl3d/renderer.hpp"
 #include "photon_ui/signal_map.hpp"
@@ -552,7 +551,7 @@ private:
 
     void step(const ClientArena& arena) {
         const ImGuiIO& io = ImGui::GetIO();
-        const bool paused = static_cast<proto::TimelineMode>(arena.timeline().mode) == proto::TimelineMode::Pause;
+        const bool paused = static_cast<TimelineMode>(arena.timeline().mode) == TimelineMode::Pause;
         const float dt = paused ? 0.0f : io.DeltaTime;
 
         const SignalMap& map = arena.signalMap();
@@ -958,8 +957,8 @@ void drawScene3DView(ClientArena& arena, ImVec2 size, bool overlay, bool hostMap
         const double oldest = std::min(latRing->firstTs(), lonRing->firstTs());
         const double newest = std::max(latRing->lastTs(), lonRing->lastTs());
         const auto& tl = arena.timeline();
-        const bool playing = tl.mode == static_cast<std::uint8_t>(proto::TimelineMode::Play) ||
-                             tl.mode == static_cast<std::uint8_t>(proto::TimelineMode::Live);
+        const bool playing = tl.mode == static_cast<std::uint8_t>(TimelineMode::Play) ||
+                             tl.mode == static_cast<std::uint8_t>(TimelineMode::Live);
         const std::uint64_t cursorMs = arena.displayCursorMs();
         const bool haveCursor = tl.maxTimeMs > tl.minTimeMs && cursorMs != 0;
         if (gMaps.haveFix && (std::fabs(latRing->latest - gMaps.lastLat) > 0.08 ||

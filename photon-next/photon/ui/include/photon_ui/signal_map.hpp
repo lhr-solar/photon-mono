@@ -1,6 +1,5 @@
 #pragma once
 
-#include "photon/control.hpp"
 #include "photon_ui/catalog.hpp"
 
 #include <algorithm>
@@ -134,7 +133,7 @@ public:
     SignalMap();
 
     void reset();
-    void resolve(const std::vector<ctrl::CatalogSignal>& catalog, ClientArena& arena);
+    void resolve(const std::vector<SignalInfo>& catalog, ClientArena& arena);
     void subscribe(Client& client, MapScreen screen) const;
 
     const ResolvedScalar* scalar(std::string_view role) const;

@@ -527,10 +527,10 @@ struct VideoTally {
 
 std::string flagText(std::uint8_t flags) {
     std::string out;
-    if ((flags & photon::proto::kVideoFlagKeyframe) != 0) {
+    if ((flags & photon::ui::kVideoFlagKeyframe) != 0) {
         out += "key";
     }
-    if ((flags & photon::proto::kVideoFlagConfig) != 0) {
+    if ((flags & photon::ui::kVideoFlagConfig) != 0) {
         out += out.empty() ? "cfg" : ",cfg";
     }
     return out.empty() ? "-" : out;
@@ -544,15 +544,15 @@ void drainVideo(ClientArena& arena, VideoTally& tally, const char* phase, int pr
         tally.firstMs = tally.frames == 0 ? ev.tMs : std::min(tally.firstMs, ev.tMs);
         tally.lastMs = std::max(tally.lastMs, ev.tMs);
         tally.times.insert(ev.tMs);
-        if ((ev.flags & photon::proto::kVideoFlagKeyframe) != 0) {
+        if ((ev.flags & photon::ui::kVideoFlagKeyframe) != 0) {
             tally.keyTimes.insert(ev.tMs);
         }
         ++tally.frames;
         tally.bytes += ev.payload.size();
-        if ((ev.flags & photon::proto::kVideoFlagKeyframe) != 0) {
+        if ((ev.flags & photon::ui::kVideoFlagKeyframe) != 0) {
             ++tally.keys;
         }
-        if ((ev.flags & photon::proto::kVideoFlagConfig) != 0) {
+        if ((ev.flags & photon::ui::kVideoFlagConfig) != 0) {
             ++tally.configs;
         }
         if (printed < printFirst) {
@@ -653,7 +653,7 @@ int runVideo(ClientArena& arena, Client& client, double liveSeconds, bool replay
         std::printf("video: replay run %s from t_ms=%llu for %.1f s\n", target->id.c_str(),
                     static_cast<unsigned long long>(replayFrom), replaySeconds);
         arena.pinRun(*target);
-        arena.applyPinnedTimeline(photon::proto::TimelineMode::Play, replayFrom);
+        arena.applyPinnedTimeline(photon::ui::TimelineMode::Play, replayFrom);
         const double repStart = photon::ui::nowMs();
         bool seeked = false;
         printed = 0;
@@ -666,7 +666,7 @@ int runVideo(ClientArena& arena, Client& client, double liveSeconds, bool replay
                 // A jump of 5 s while playing: the server is told where to go with video_seek.
                 const std::uint64_t to = arena.timeline().cursorMs + 5000;
                 std::printf("video: seek to t_ms=%llu\n", static_cast<unsigned long long>(to));
-                arena.applyPinnedTimeline(photon::proto::TimelineMode::Play, to);
+                arena.applyPinnedTimeline(photon::ui::TimelineMode::Play, to);
                 seeked = true;
             }
             drainVideo(arena, rep, "replay", 6, printed);

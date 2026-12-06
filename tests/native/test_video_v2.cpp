@@ -2,7 +2,6 @@
 // the subscription policy. The policy is driven tick by tick with the server's answers
 // simulated by noteVideoStatus.
 #include "photon/control_v2.hpp"
-#include "photon/protocol.hpp"
 #include "photon/protocol_v2.hpp"
 #include "photon_ui/analysis_runtime.hpp"
 #include "photon_ui/clock_format.hpp"
@@ -145,9 +144,9 @@ void testResetForgetsPartial() {
 
 void testFlagMapping() {
     CHECK(decoderFlags(0) == 0);
-    CHECK(decoderFlags(kKey) == photon::proto::kVideoFlagKeyframe);
-    CHECK(decoderFlags(kCfg) == photon::proto::kVideoFlagConfig);
-    CHECK(decoderFlags(kKey | kCfg) == (photon::proto::kVideoFlagKeyframe | photon::proto::kVideoFlagConfig));
+    CHECK(decoderFlags(kKey) == photon::ui::kVideoFlagKeyframe);
+    CHECK(decoderFlags(kCfg) == photon::ui::kVideoFlagConfig);
+    CHECK(decoderFlags(kKey | kCfg) == (photon::ui::kVideoFlagKeyframe | photon::ui::kVideoFlagConfig));
     // Piece bits and replay are not decoder flags.
     CHECK(decoderFlags(kF | kL | kRep) == 0);
     CHECK(!isReplayChunk(kKey | kCfg | kF | kL));

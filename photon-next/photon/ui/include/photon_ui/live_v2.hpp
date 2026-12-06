@@ -5,7 +5,6 @@
 #include "photon_ui/catalog.hpp"
 #include "photon_ui/telemetry.hpp"
 
-#include "photon/control.hpp"
 
 #include <cstdint>
 #include <string>
@@ -17,7 +16,7 @@
 // no UI. The client and the arena call them; the native tests call them too.
 namespace photon::ui {
 
-// Catalog fields the arena keeps beside ctrl::CatalogSignal (same order).
+// Catalog fields the arena keeps beside SignalInfo (same order).
 struct SignalExtra {
     int bus = -1;
     bool integer = false;
@@ -29,7 +28,7 @@ struct SignalExtra {
 // client's "id 0 is unmapped" checks keep working. A second signal with the same
 // "Message.Signal" name is left out (the first one is kept).
 struct CatalogTable {
-    std::vector<ctrl::CatalogSignal> signals;
+    std::vector<SignalInfo> signals;
     std::vector<SignalExtra> extra;  // parallel to signals
     std::vector<std::string> buses;
     std::uint32_t serverCount = 0;   // signals in the server's catalog, duplicates included
@@ -40,8 +39,8 @@ struct CatalogTable {
 CatalogTable buildCatalogTable(const ctrl2::Catalog& catalog);
 
 // Old client id to new client id, for every "Message.Signal" name in both tables.
-std::unordered_map<std::uint32_t, std::uint32_t> remapIds(const std::vector<ctrl::CatalogSignal>& from,
-                                                          const std::vector<ctrl::CatalogSignal>& to);
+std::unordered_map<std::uint32_t, std::uint32_t> remapIds(const std::vector<SignalInfo>& from,
+                                                          const std::vector<SignalInfo>& to);
 
 // Groups the records of a LiveSamples message by signal into telemetry blocks,
 // one block per signal, in record order. Times are Unix ms: base_ns / 1e6 plus

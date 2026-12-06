@@ -324,7 +324,7 @@ constexpr MuxDef kMuxDefs[] = {
      "BPS_Temperature_Aggregate_Arr.BPS_Temperature_Tap_Data", 32},
 };
 
-std::string catalogKey(const ctrl::CatalogSignal& sig) {
+std::string catalogKey(const SignalInfo& sig) {
     if (sig.message.empty()) {
         return sig.name;
     }
@@ -403,8 +403,8 @@ void SignalMap::reset() {
     resolvedOnce_ = false;
 }
 
-void SignalMap::resolve(const std::vector<ctrl::CatalogSignal>& catalog, ClientArena& arena) {
-    std::unordered_map<std::string, const ctrl::CatalogSignal*> byKey;
+void SignalMap::resolve(const std::vector<SignalInfo>& catalog, ClientArena& arena) {
+    std::unordered_map<std::string, const SignalInfo*> byKey;
     byKey.reserve(catalog.size());
     for (const auto& sig : catalog) {
         byKey.emplace(catalogKey(sig), &sig);

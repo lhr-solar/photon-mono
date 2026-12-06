@@ -314,7 +314,7 @@ void drawSectionLabel(const char* text) {
     theme::popSmallFont();
 }
 
-std::string catalogKey(const ctrl::CatalogSignal& sig) {
+std::string catalogKey(const SignalInfo& sig) {
     if (sig.message.empty()) {
         return sig.name;
     }
@@ -477,7 +477,7 @@ void LogDrawer::scrubTo(UiContext& ui, std::uint64_t cursorMs) {
         }
         ui.arena.pinRun(*live);
     }
-    ui.arena.applyPinnedTimeline(proto::TimelineMode::Pause, cursorMs);
+    ui.arena.applyPinnedTimeline(TimelineMode::Pause, cursorMs);
     localCursorMs_ = ui.arena.timeline().cursorMs;
 }
 
@@ -493,19 +493,19 @@ void LogDrawer::drawTimeline(UiContext& ui) {
     drawSectionLabel("Timeline");
     char clock[40];
     formatClock(localCursorMs_, clock, sizeof(clock));
-    const auto mode = static_cast<proto::TimelineMode>(tl.mode);
+    const auto mode = static_cast<TimelineMode>(tl.mode);
     const char* modeText = "----";
     switch (mode) {
-        case proto::TimelineMode::Pause:
+        case TimelineMode::Pause:
             modeText = "PAUSE";
             break;
-        case proto::TimelineMode::Play:
+        case TimelineMode::Play:
             modeText = "PLAY";
             break;
-        case proto::TimelineMode::Live:
+        case TimelineMode::Live:
             modeText = "LIVE";
             break;
-        case proto::TimelineMode::Buffering:
+        case TimelineMode::Buffering:
             modeText = "BUFFERING";
             break;
         default:
@@ -513,7 +513,7 @@ void LogDrawer::drawTimeline(UiContext& ui) {
     }
     ImGui::TextUnformatted(clock);
     ImGui::SameLine();
-    ImGui::TextColored(mode == proto::TimelineMode::Buffering ? theme::warning() : theme::mutedFg(), "%s",
+    ImGui::TextColored(mode == TimelineMode::Buffering ? theme::warning() : theme::mutedFg(), "%s",
                        modeText);
 
     const auto sec = static_cast<std::time_t>(localCursorMs_ / 1000);
@@ -527,7 +527,7 @@ void LogDrawer::drawTimeline(UiContext& ui) {
     const bool recorded = ui.arena.catalogPinned() && tl.maxTimeMs > tl.minTimeMs;
     if (recorded) {
         tlLevel_ = 2;
-    } else if (mode == proto::TimelineMode::Live && !draggingTl_) {
+    } else if (mode == TimelineMode::Live && !draggingTl_) {
         tlLevel_ = std::min(tlLevel_, 2);
     }
     const TimelinePartRange hours =
@@ -550,7 +550,7 @@ void LogDrawer::drawTimeline(UiContext& ui) {
             tlLevel_ = recorded ? 2 : level;
             localCursorMs_ = setTimelinePart(localCursorMs_, level, nav.value);
             if (ui.arena.catalogPinned()) {
-                ui.arena.applyPinnedTimeline(proto::TimelineMode::Pause, localCursorMs_);
+                ui.arena.applyPinnedTimeline(TimelineMode::Pause, localCursorMs_);
                 localCursorMs_ = ui.arena.timeline().cursorMs;
             } else {
                 // Live: preview while dragging; the run is pinned on release.
@@ -605,7 +605,7 @@ void LogDrawer::drawTimeline(UiContext& ui) {
         if (t == 0) {
             t = ui.arena.timeline().minTimeMs;
         }
-        ui.arena.applyPinnedTimeline(proto::TimelineMode::Play, t);
+        ui.arena.applyPinnedTimeline(TimelineMode::Play, t);
     }
     ImGui::SameLine(0.0f, theme::kGridGap);
     if (ImGui::Button("Pause", ImVec2(btnW, 0.0f))) {

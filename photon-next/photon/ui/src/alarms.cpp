@@ -90,7 +90,7 @@ constexpr StaleWatchDef kStaleWatchDefs[] = {
     {"MC_Status", "MC stale", "MC silent"},
 };
 
-std::string catalogKey(const ctrl::CatalogSignal& sig) {
+std::string catalogKey(const SignalInfo& sig) {
     if (sig.message.empty()) {
         return sig.name;
     }
@@ -259,8 +259,8 @@ void AlarmEngine::updateLink(bool connected, bool live, double silenceMs, double
     }
 }
 
-void AlarmEngine::resolve(const std::vector<ctrl::CatalogSignal>& catalog, ClientArena& arena) {
-    std::unordered_map<std::string, const ctrl::CatalogSignal*> byKey;
+void AlarmEngine::resolve(const std::vector<SignalInfo>& catalog, ClientArena& arena) {
+    std::unordered_map<std::string, const SignalInfo*> byKey;
     byKey.reserve(catalog.size());
     std::unordered_map<std::string, std::vector<std::uint32_t>> byMessage;
     for (const auto& sig : catalog) {

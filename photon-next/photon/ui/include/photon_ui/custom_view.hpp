@@ -1,12 +1,12 @@
 #pragma once
 
+#include "photon_ui/catalog.hpp"
 #include "imgui.h"
 #include "photon_ui/clock_format.hpp"
 #include "photon_ui/arena.hpp"
 #include "photon_ui/chart_grid.hpp"
 #include "photon_ui/view_document.hpp"
 #include "photon_ui/view_types.hpp"
-#include "photon/control.hpp"
 
 #include <cstdint>
 #include <map>
@@ -111,7 +111,7 @@ private:
     // Returns true when the stock pit board gained a panel.
     bool migrateView(CustomView& view);
     ViewCell* targetCell();
-    void assignSignal(const ctrl::CatalogSignal& sig);
+    void assignSignal(const SignalInfo& sig);
     void resolve(const ClientArena& arena);
     void subscribe(UiContext& ui);
     void drawToolbar(UiContext& ui);
@@ -134,7 +134,7 @@ inline const char* antennaCanNote() {
 
 // First catalog signal that looks like a radio antenna reading (name contains
 // antenna, rssi, or snr), otherwise the first signal on Telemetry_Status.
-const ctrl::CatalogSignal* findAntennaSignal(const ClientArena& arena);
+const SignalInfo* findAntennaSignal(const ClientArena& arena);
 
 std::string serializeCustomViews(const CustomViewDocument& doc);
 bool parseCustomViews(std::string_view text, CustomViewDocument* out, std::string* error);

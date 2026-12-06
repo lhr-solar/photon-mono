@@ -7,7 +7,6 @@
 #include "photon_ui/plot_axis.hpp"
 #include "photon_ui/screen.hpp"
 #include "photon_ui/theme.hpp"
-#include "photon/protocol.hpp"
 
 #include "imgui.h"
 #include "implot.h"
@@ -70,14 +69,14 @@ ViewCell lineCell(const char* id, const char* title, ViewRect rect, ViewSignal s
 }
 
 // Names first: a new catalog sha renumbers the ids, so the stored id is only a fallback.
-const ctrl::CatalogSignal* catalogSignal(const ClientArena& arena, const ViewSignal& src) {
-    for (const ctrl::CatalogSignal& cat : arena.signalCatalog) {
+const SignalInfo* catalogSignal(const ClientArena& arena, const ViewSignal& src) {
+    for (const SignalInfo& cat : arena.signalCatalog) {
         if (!src.signalName.empty() && cat.message == src.messageName && cat.name == src.signalName) {
             return &cat;
         }
     }
     if (src.id != 0) {
-        for (const ctrl::CatalogSignal& cat : arena.signalCatalog) {
+        for (const SignalInfo& cat : arena.signalCatalog) {
             if (cat.id == src.id) {
                 return &cat;
             }
@@ -422,7 +421,7 @@ void endPlotCompactLegend() {
     theme::popSmallFont();
 }
 
-bool sameSignal(const ViewSignal& a, const ctrl::CatalogSignal& b) {
+bool sameSignal(const ViewSignal& a, const SignalInfo& b) {
     if (!a.messageName.empty() && !a.signalName.empty()) {
         return a.messageName == b.message && a.signalName == b.name;
     }
@@ -796,7 +795,7 @@ ViewCell* CustomViews::targetCell() {
     return &view.cells[static_cast<std::size_t>(selectedCell_)];
 }
 
-void CustomViews::assignSignal(const ctrl::CatalogSignal& sig) {
+void CustomViews::assignSignal(const SignalInfo& sig) {
     ViewCell* cell = targetCell();
     if (cell == nullptr) {
         return;
@@ -1088,7 +1087,7 @@ void CustomViews::addGgCell() {
     cell.sources.push_back(std::move(lat));
 }
 
-const ctrl::CatalogSignal* findAntennaSignal(const ClientArena& arena) {
+const SignalInfo* findAntennaSignal(const ClientArena& arena) {
     auto has = [](const std::string& hay, const char* needle) {
         if (needle == nullptr || needle[0] == '\0') {
             return false;
@@ -1113,8 +1112,8 @@ const ctrl::CatalogSignal* findAntennaSignal(const ClientArena& arena) {
         }
         return false;
     };
-    const ctrl::CatalogSignal* onTelemetry = nullptr;
-    for (const ctrl::CatalogSignal& cat : arena.signalCatalog) {
+    const SignalInfo* onTelemetry = nullptr;
+    for (const SignalInfo& cat : arena.signalCatalog) {
         if (has(cat.name, "antenna") || has(cat.name, "rssi") || has(cat.name, "snr")) {
             return &cat;
         }
@@ -1133,7 +1132,7 @@ void CustomViews::resolve(const ClientArena& arena) {
         for (ViewCell& cell : view.cells) {
             for (ViewSignal& src : cell.sources) {
                 if (src.signalName == "__antenna__") {
-                    if (const ctrl::CatalogSignal* ant = findAntennaSignal(arena)) {
+                    if (const SignalInfo* ant = findAntennaSignal(arena)) {
                         src.id = ant->id;
                         src.messageName = ant->message;
                         src.signalName = ant->name;
@@ -1143,7 +1142,7 @@ void CustomViews::resolve(const ClientArena& arena) {
                     }
                     continue;
                 }
-                for (const ctrl::CatalogSignal& cat : arena.signalCatalog) {
+                for (const SignalInfo& cat : arena.signalCatalog) {
                     if (sameSignal(src, cat)) {
                         src.id = cat.id;
                         if (src.messageName.empty()) {
@@ -1694,8 +1693,8 @@ void CustomViews::drawPicker(UiContext& ui) {
     if (!ui.arena.haveSignalCatalog) {
         ImGui::TextWrapped("Waiting for signal_catalog from the backend.");
     } else {
-        std::map<std::string, std::vector<const ctrl::CatalogSignal*>> groups;
-        for (const ctrl::CatalogSignal& sig : ui.arena.signalCatalog) {
+        std::map<std::string, std::vector<const SignalInfo*>> groups;
+        for (const SignalInfo& sig : ui.arena.signalCatalog) {
             groups[sig.message].push_back(&sig);
         }
         const std::string_view filter = search_;
@@ -1703,7 +1702,7 @@ void CustomViews::drawPicker(UiContext& ui) {
         for (const auto& [message, signals] : groups) {
             bool show = containsI(message, filter);
             if (!show) {
-                for (const ctrl::CatalogSignal* sig : signals) {
+                for (const SignalInfo* sig : signals) {
                     if (containsI(sig->name, filter)) {
                         show = true;
                         break;
@@ -1716,7 +1715,7 @@ void CustomViews::drawPicker(UiContext& ui) {
             if (!ImGui::TreeNodeEx(message.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth)) {
                 continue;
             }
-            for (const ctrl::CatalogSignal* sig : signals) {
+            for (const SignalInfo* sig : signals) {
                 if (!filter.empty() && !containsI(sig->name, filter) && !containsI(message, filter)) {
                     continue;
                 }
@@ -1964,10 +1963,10 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             }
         }
         const auto& tl = ui.arena.timeline();
-        const auto mode = static_cast<proto::TimelineMode>(tl.mode);
+        const auto mode = static_cast<TimelineMode>(tl.mode);
         const bool live = !ui.arena.catalogPinned() &&
-                          (mode == proto::TimelineMode::Live || mode == proto::TimelineMode::Buffering ||
-                           mode == proto::TimelineMode::Unknown);
+                          (mode == TimelineMode::Live || mode == TimelineMode::Buffering ||
+                           mode == TimelineMode::Unknown);
         const std::uint64_t cursorMs = ui.arena.displayCursorMs();
         double xmax = latest;
         if (!live && cursorMs != 0) {
@@ -2041,10 +2040,10 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
             }
         }
         const auto& tl = ui.arena.timeline();
-        const auto mode = static_cast<proto::TimelineMode>(tl.mode);
+        const auto mode = static_cast<TimelineMode>(tl.mode);
         const bool live = !ui.arena.catalogPinned() &&
-                          (mode == proto::TimelineMode::Live || mode == proto::TimelineMode::Buffering ||
-                           mode == proto::TimelineMode::Unknown);
+                          (mode == TimelineMode::Live || mode == TimelineMode::Buffering ||
+                           mode == TimelineMode::Unknown);
         double xmax = latest;
         const std::uint64_t cursorMs = ui.arena.displayCursorMs();
         if (!live && cursorMs != 0) {
@@ -2208,7 +2207,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                     continue;
                 }
                 std::string unit;
-                if (const ctrl::CatalogSignal* cat = catalogSignal(ui.arena, src)) {
+                if (const SignalInfo* cat = catalogSignal(ui.arena, src)) {
                     unit = cat->unit;
                 }
                 const bool right = dualY && src.yAxis == 2;
@@ -2355,7 +2354,7 @@ void CustomViews::drawCell(UiContext& ui, ViewCell& cell, ImVec2 size, int index
                     }
                     if (count > 0) {
                         std::string unit;
-                        if (const ctrl::CatalogSignal* cat = catalogSignal(ui.arena, src)) {
+                        if (const SignalInfo* cat = catalogSignal(ui.arena, src)) {
                             unit = cat->unit;
                         }
                         HeaderStat hs;

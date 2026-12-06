@@ -581,7 +581,7 @@ void Client::pumpVideo(double nowMs) {
     in.serverHasVideo = arena_.video.available;
     in.lastWantedMs = arena_.video.wantedMs;
     in.pinned = arena_.catalogPinned();
-    in.playing = arena_.timeline().mode == static_cast<std::uint8_t>(proto::TimelineMode::Play) &&
+    in.playing = arena_.timeline().mode == static_cast<std::uint8_t>(TimelineMode::Play) &&
                  !arena_.hasPreviewCursor();
     in.cursorMs = arena_.videoCursorMs();
     const VideoCommand cmd = decideVideo(in, videoSession_, nowMs);

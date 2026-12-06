@@ -1,7 +1,6 @@
 #include "photon/canp.hpp"
 #include "photon/dbc.hpp"
 #include "photon/endian.hpp"
-#include "photon/protocol.hpp"
 #include "photon/tsdb.hpp"
 #include "photon/vsd1.hpp"
 #include "test_harness.hpp"
@@ -822,89 +821,6 @@ void testIndexValidate() {
     CHECK(sawRpm);
     CHECK(sawFlags);
 
-    const auto chunk = photon::proto::HistoryChunk{};
-    (void)chunk;
-}
-
-void testHistoryChunk() {
-    photon::proto::HistoryChunk chunk;
-    chunk.queryId = 17;
-    chunk.signalId = 42;
-    chunk.level = 2;
-    chunk.fields = photon::proto::kHistMin | photon::proto::kHistMax | photon::proto::kHistMean;
-    chunk.flags = photon::proto::kHistFinal | photon::proto::kHistDense;
-    chunk.chunkSeq = 3;
-    chunk.baseMs = 1000;
-    chunk.bucketMs = 1000;
-    chunk.slotCount = 2;
-    chunk.valueCount = 2;
-    chunk.minV = {1.0f, 2.0f};
-    chunk.maxV = {3.0f, 4.0f};
-    chunk.meanV = {2.0f, 3.0f};
-    const auto payload = photon::proto::encodeHistoryChunk(chunk);
-    CHECK(payload.size() == 36 + 3 * 2 * 4);
-    const auto back = photon::proto::decodeHistoryChunk(payload);
-    CHECK(back.has_value());
-    CHECK(back->queryId == 17);
-    CHECK(back->signalId == 42);
-    CHECK(back->level == 2);
-    CHECK(back->chunkSeq == 3);
-    CHECK(back->valueCount == 2);
-    CHECK(back->slotCount == 2);
-    CHECK(back->bucketMs == 1000);
-    CHECK(back->minV.size() == 2 && back->minV[1] == 2.0f);
-    CHECK(back->meanV[0] == 2.0f);
-    CHECK((back->flags & photon::proto::kHistFinal) != 0);
-    CHECK((back->flags & photon::proto::kHistDense) != 0);
-
-    photon::proto::HistoryChunk sparse;
-    sparse.queryId = 8;
-    sparse.signalId = 5;
-    sparse.level = 1;
-    sparse.fields = photon::proto::kHistMin | photon::proto::kHistMax;
-    sparse.chunkSeq = 0;
-    sparse.baseMs = 0;
-    sparse.bucketMs = 100;
-    sparse.slotCount = 3;
-    sparse.valueCount = 2;
-    sparse.presence = {0x05};  // slots 0 and 2
-    sparse.minV = {1.0f, 9.0f};
-    sparse.maxV = {2.0f, 10.0f};
-    const auto sparsePayload = photon::proto::encodeHistoryChunk(sparse);
-    CHECK(sparsePayload.size() == 36 + 1 + 2 * 2 * 4);
-    const auto sparseBack = photon::proto::decodeHistoryChunk(sparsePayload);
-    CHECK(sparseBack.has_value());
-    CHECK(sparseBack->slotCount == 3);
-    CHECK(sparseBack->valueCount == 2);
-    CHECK((sparseBack->flags & photon::proto::kHistDense) == 0);
-    CHECK(sparseBack->presence.size() == 1);
-    CHECK((sparseBack->presence[0] & 0x01) != 0);
-    CHECK((sparseBack->presence[0] & 0x02) == 0);
-    CHECK((sparseBack->presence[0] & 0x04) != 0);
-    CHECK(sparseBack->minV[1] == 9.0f);
-
-    photon::proto::HistoryChunk raw;
-    raw.queryId = 1;
-    raw.signalId = 9;
-    raw.fields = photon::proto::kHistRaw;
-    raw.bucketMs = 0;
-    raw.timestamps = {10.0, 20.5};
-    raw.rawV = {1.25f, -3.5f};
-    const auto rawPayload = photon::proto::encodeHistoryChunk(raw);
-    const auto rawBack = photon::proto::decodeHistoryChunk(rawPayload);
-    CHECK(rawBack.has_value());
-    CHECK(rawBack->bucketMs == 0);
-    CHECK(rawBack->valueCount == 2);
-    CHECK(rawBack->slotCount == 2);
-    CHECK((rawBack->flags & photon::proto::kHistDense) != 0);
-    CHECK(rawBack->timestamps.size() == 2);
-    CHECK(rawBack->timestamps[1] == 20.5);
-    CHECK(rawBack->rawV[1] == -3.5f);
-
-    const auto frame = photon::proto::encodeFrame(photon::proto::MsgType::HistoryChunk, 3, payload);
-    const auto decoded = photon::proto::decodeFrame(frame);
-    CHECK(decoded.has_value());
-    CHECK(decoded->header.msgType == 0x06);
 }
 
 void testListCatalogMatchesBoundsAndHash() {
@@ -934,7 +850,6 @@ void runTsdbTests() {
     testSignedRollupWideSum();
     testEncodedFlushThreshold();
     testCodecWrap();
-    testHistoryChunk();
     testIndexValidate();
     testListCatalogMatchesBoundsAndHash();
 }

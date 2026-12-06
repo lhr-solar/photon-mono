@@ -255,11 +255,11 @@ void App::frame() {
     client_.beginInterest();
     arena_.alarms().subscribe(client_);
     arena_.maybePrimeHistory(client_);
-    const auto tlMode = static_cast<proto::TimelineMode>(arena_.timeline().mode);
-    const bool playing = tlMode == proto::TimelineMode::Live || tlMode == proto::TimelineMode::Play;
+    const auto tlMode = static_cast<TimelineMode>(arena_.timeline().mode);
+    const bool playing = tlMode == TimelineMode::Live || tlMode == TimelineMode::Play;
     // On Live the cursor follows the newest data and freezes when the car goes
     // quiet, so ages measured against it never grow. Use the station clock.
-    const bool onLiveTimeline = tlMode == proto::TimelineMode::Live && !arena_.catalogPinned();
+    const bool onLiveTimeline = tlMode == TimelineMode::Live && !arena_.catalogPinned();
     const double liveNow = onLiveTimeline ? arena_.liveNowMs() : 0.0;
     arena_.alarms().evaluate(arena_, client_.helloOk(), playing,
                              liveNow > 0.0 ? liveNow : static_cast<double>(arena_.timeline().cursorMs));
@@ -420,7 +420,7 @@ void App::drawTitlebar(ImVec2 size) {
     const float clusterGap = 8.0f;
     const ImVec2 stateSz = ImGui::CalcTextSize(client_.stateLabel());
     const ImVec2 sourceSz = ImGui::CalcTextSize(source.c_str());
-    const ctrl::CatalogSignal* antenna = findAntennaSignal(arena_);
+    const SignalInfo* antenna = findAntennaSignal(arena_);
     char antBuf[72];
     if (antenna != nullptr) {
         const std::uint32_t antId = antenna->id;
@@ -436,7 +436,7 @@ void App::drawTitlebar(ImVec2 size) {
     }
     const ImVec2 antSz = ImGui::CalcTextSize(antBuf);
     const ImVec2 clockSz = ImGui::CalcTextSize(clock);
-    const bool onLive = static_cast<proto::TimelineMode>(tl.mode) == proto::TimelineMode::Live &&
+    const bool onLive = static_cast<TimelineMode>(tl.mode) == TimelineMode::Live &&
                         !arena_.catalogPinned();
     const LinkStatus& link = arena_.alarms().link();
     const std::string linkText = onLive ? linkLabel(link) : std::string();

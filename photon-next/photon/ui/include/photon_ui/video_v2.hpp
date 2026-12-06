@@ -2,6 +2,7 @@
 
 #include "photon/control_v2.hpp"
 #include "photon/protocol_v2.hpp"
+#include "photon_ui/video_flags.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -58,7 +59,7 @@ private:
     void abandon(std::size_t index);
 };
 
-// The decoder's flags (protocol.hpp kVideoFlagKeyframe and kVideoFlagConfig) for a
+// The decoder's flags (video_flags.hpp kVideoFlagKeyframe and kVideoFlagConfig) for a
 // VideoChunk's flags. The two bit layouts agree on bits 0 and 1; first, last and
 // replay are not decoder flags.
 std::uint8_t decoderFlags(std::uint8_t chunkFlags);

@@ -1,4 +1,3 @@
-#include "photon/control.hpp"
 #include "photon/tracksim.hpp"
 #include "test_harness.hpp"
 
@@ -100,66 +99,6 @@ void testTrackJsonRoundTrip() {
     CHECK(again->segments.size() == track.segments.size());
     CHECK(near(again->segments[1].grade, 0.055, 1e-12, 0.0));
     CHECK(near(again->segments[4].curvature1pm, 0.025, 1e-12, 0.0));
-}
-
-void testControlRequestResultRoundTrip() {
-    auto req = photon::ctrl::trackSimRequest("hill_loop", 400.0, 0.88);
-    req.carOverride.solarW = 900.0;
-    req.carOverride.massKg = 275.0;
-    const auto reqBack = photon::ctrl::parse(photon::ctrl::serialize(req));
-    CHECK(reqBack.has_value());
-    CHECK(reqBack->type == photon::ctrl::Type::TrackSimRequest);
-    CHECK(reqBack->trackId == "hill_loop");
-    CHECK(near(reqBack->timeBudgetS, 400.0, 1e-12, 0.0));
-    CHECK(near(reqBack->initialSoc, 0.88, 1e-12, 0.0));
-    CHECK(reqBack->carOverride.solarW.has_value());
-    CHECK(near(*reqBack->carOverride.solarW, 900.0, 1e-12, 0.0));
-    CHECK(reqBack->carOverride.massKg.has_value());
-    CHECK(near(*reqBack->carOverride.massKg, 275.0, 1e-12, 0.0));
-
-    Track inlineTrack;
-    inlineTrack.id = "tiny";
-    inlineTrack.segments.push_back(Segment{200.0, 0.0, 0.0, 15.0});
-    req.track = inlineTrack;
-    const auto inlineBack = photon::ctrl::parse(photon::ctrl::serialize(req));
-    CHECK(inlineBack.has_value());
-    CHECK(inlineBack->track.has_value());
-    CHECK(inlineBack->track->id == "tiny");
-    CHECK(inlineBack->track->segments.size() == 1);
-
-    photon::tracksim::SolveOutput solved;
-    solved.feasible = true;
-    solved.totalTimeS = 399.2;
-    solved.energyWh = 42.5;
-    solved.endSoc = 0.87;
-    solved.dEdT = -0.01;
-    photon::tracksim::SegmentResult row;
-    row.index = 0;
-    row.lengthM = 200.0;
-    row.grade = 0.0;
-    row.speedMps = 8.5;
-    row.tCumS = 23.5;
-    row.whCum = 1.2;
-    solved.segments.push_back(row);
-    const auto resultMsg = photon::ctrl::trackSimResult(solved, "tiny");
-    const auto resultBack = photon::ctrl::parse(photon::ctrl::serialize(resultMsg));
-    CHECK(resultBack.has_value());
-    CHECK(resultBack->type == photon::ctrl::Type::TrackSimResult);
-    CHECK(resultBack->feasible);
-    CHECK(resultBack->trackId == "tiny");
-    CHECK(near(resultBack->totalTimeS, 399.2, 1e-9, 0.0));
-    CHECK(near(resultBack->energyWh, 42.5, 1e-9, 0.0));
-    CHECK(near(resultBack->endSoc, 0.87, 1e-9, 0.0));
-    CHECK(near(resultBack->dEdT, -0.01, 1e-9, 0.0));
-    CHECK(resultBack->trackSegments.size() == 1);
-    CHECK(near(resultBack->trackSegments[0].speedMps, 8.5, 1e-9, 0.0));
-
-    auto list = photon::ctrl::trackSimListResult({photon::tracksim::infoOf(inlineTrack)});
-    const auto listBack = photon::ctrl::parse(photon::ctrl::serialize(list));
-    CHECK(listBack.has_value());
-    CHECK(listBack->type == photon::ctrl::Type::TrackSimList);
-    CHECK(listBack->tracks.size() == 1);
-    CHECK(listBack->tracks[0].id == "tiny");
 }
 
 void testSolverPropertiesAndExampleTrack() {
@@ -312,7 +251,6 @@ void runTrackSimTests() {
     testUphillExceedsFlat();
     testRegenCapRespected();
     testTrackJsonRoundTrip();
-    testControlRequestResultRoundTrip();
     testSolverPropertiesAndExampleTrack();
     testSocSaturatesWhenSolarExceedsLoad();
     testMeasuredDriveSeedsSolarAndSoc();
