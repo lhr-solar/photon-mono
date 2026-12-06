@@ -21,6 +21,13 @@ std::uint64_t wallMs() {
 
 void SignalRing::push(double ts, double value) {
     if (t.size() < cap) {
+        if (t.size() == t.capacity()) {
+            // Grow by doubling, but never past cap: plain push_back could reserve
+            // nearly twice cap and keep it.
+            const std::size_t n = std::min(cap, std::max<std::size_t>(1024, t.capacity() * 2));
+            t.reserve(n);
+            v.reserve(n);
+        }
         t.push_back(ts);
         v.push_back(value);
         count = t.size();
@@ -44,6 +51,35 @@ void SignalRing::resetSeries() {
     v.clear();
     write = 0;
     count = 0;
+}
+
+void SignalRing::setCap(std::size_t newCap) {
+    newCap = std::max<std::size_t>(newCap, 1);
+    if (newCap == cap) {
+        return;
+    }
+    if (count < cap && count <= newCap) {
+        // Not wrapped, and every sample fits: they already run from slot 0 in order.
+        cap = newCap;
+        return;
+    }
+    // Wrapped, or shrinking below count: copy the newest samples out in order, so
+    // slot 0 is the oldest again (write = count, as push and index expect).
+    const std::size_t keep = std::min(count, newCap);
+    std::vector<double> nt;
+    std::vector<double> nv;
+    nt.reserve(keep);
+    nv.reserve(keep);
+    for (std::size_t i = count - keep; i < count; ++i) {
+        const std::size_t p = index(i);
+        nt.push_back(t[p]);
+        nv.push_back(v[p]);
+    }
+    t.swap(nt);
+    v.swap(nv);
+    count = keep;
+    write = keep;
+    cap = newCap;
 }
 
 std::size_t SignalRing::plotOffset() const {
@@ -120,6 +156,7 @@ void ClientArena::ingestTelemetry(std::span<const TelemetryBlock> blocks) {
     if (catalogPinned()) {
         return;
     }
+    bool rebalance = false;  // a ring got its first samples: the budget is shared again
     for (const auto& block : blocks) {
         auto it = rings_.find(block.signalId);
         if (it == rings_.end()) {
@@ -157,18 +194,57 @@ void ClientArena::ingestTelemetry(std::span<const TelemetryBlock> blocks) {
         if (n > 1 && dst.count > 0 && block.timestamps[0] < dst.firstTs()) {
             dst.resetSeries();
         }
+        // A ring only takes samples newer than its newest one, so it stays in time
+        // order (plots and interpolation rely on that). What that drops, and why it is
+        // safe (protocol-v2 LiveSamples):
+        //   - repeated times: the server sends one signal's samples at strictly
+        //     increasing times, 1 us apart when the car stamped several in one ms
+        //     (BPS cell taps), so a real reading never repeats a time;
+        //   - the frames a subscribe sends again (the live window): already here;
+        //   - late frames (a car resending after a reconnect): older than the ring's
+        //     newest; their rows are in InfluxDB, and plots get them from tiles.
+        const bool wasEmpty = dst.count == 0;
         for (std::size_t i = 0; i < n; ++i) {
             if (dst.count > 0 && block.timestamps[i] <= dst.lastTs()) {
                 continue;
             }
             dst.push(block.timestamps[i], block.values[i]);
         }
+        rebalance = rebalance || (wasEmpty && dst.count > 0);
         if (!catalogPinned() && dst.count > 0) {
             const double ts = dst.firstTs();
             if (std::isfinite(ts) && ts > 0.0) {
                 tiles_.updateRingOldest(block.signalId, static_cast<std::uint64_t>(ts));
             }
         }
+    }
+    if (rebalance) {
+        rebalanceRings();
+    }
+}
+
+void ClientArena::rebalanceRings() {
+    std::size_t active = 0;
+    for (const auto& [id, ring] : rings_) {
+        (void)id;
+        active += ring.count > 0 ? 1 : 0;
+    }
+    if (active == 0) {
+        return;
+    }
+    const std::size_t share = std::clamp(kRingBudgetSamples / active, kRingMinCap, kRingCap);
+    bool shrank = false;
+    for (auto& [id, ring] : rings_) {
+        (void)id;
+        // An empty ring takes the share when it first gets data.
+        const std::size_t want = ring.count > 0 ? share : kRingCap;
+        if (ring.cap != want) {
+            shrank = shrank || (want < ring.count);
+            ring.setCap(want);
+        }
+    }
+    if (shrank && !catalogPinned()) {
+        syncRingSeams();  // the tiles now start where the shortened rings do
     }
 }
 

@@ -36,6 +36,8 @@ struct SignalRing {
 
     void push(double ts, double value);
     void resetSeries();
+    // Changes the capacity, keeping the newest samples that fit, in order.
+    void setCap(std::size_t newCap);
     std::size_t plotOffset() const;
     std::size_t index(std::size_t logical) const;
     double firstTs() const;
@@ -77,6 +79,8 @@ struct ServerInfo {
     std::string liveRun;
     std::vector<std::int64_t> levels;
     std::int64_t clockOffsetNs = 0;  // server_time_ns minus this machine's clock at hello_ack
+    double rttMs = -1.0;             // the last ping's round trip; -1 before the first pong
+    ctrl2::LiveRate liveRate;        // how the server thins live data for this link
 };
 
 // Video over protocol v2 (the /v2 socket). The server says what it streams (mode,
@@ -267,6 +271,8 @@ private:
 
     void syncRingSeams();
     void addDefaultRings();
+    // Shares kRingBudgetSamples among the rings that hold data (catalog.hpp).
+    void rebalanceRings();
     void resetLinkClock();
 };
 

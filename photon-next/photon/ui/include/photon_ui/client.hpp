@@ -106,6 +106,14 @@ private:
     double nextReconnectMs_ = 0.0;
     double lastPingMs_ = 0.0;
     double lastGapLogMs_ = 0.0;
+    // Flow control: the server offered acks in hello_ack, and the seq of the last
+    // binary message handled on this connection, and of the last one acked.
+    bool acksOffered_ = false;
+    bool haveSeq_ = false;
+    std::uint32_t lastSeq_ = 0;
+    std::uint32_t ackedSeq_ = 0;
+    bool ackedAny_ = false;
+    double lastAckMs_ = 0.0;
     // Wanted live signals (client ids), and the set the server was last sent.
     std::unordered_set<std::uint32_t> subscribed_;
     std::unordered_set<std::uint32_t> interest_;
@@ -131,6 +139,8 @@ private:
     void applyLiveSamples(std::span<const std::uint8_t> bytes);
     void flushSubscribe();
     void sendPing(double nowMs);
+    void sendAck(double nowMs);
+    void applyLiveRate(const ctrl2::LiveRate& rate);
     void pumpTiles();
     void routeTilePiece(const proto2::TilePiece& piece);
     void handleTileError(std::uint32_t qid, const std::string& message);

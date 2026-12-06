@@ -13,7 +13,13 @@ inline constexpr std::uint32_t kSignalSpeed = 0xFFFFFF02u;
 inline constexpr std::uint32_t kSignalSoc = 0xFFFFFF03u;
 inline constexpr std::uint32_t kSignalTemp = 0xFFFFFF04u;
 inline constexpr std::size_t kCellCount = 32;
+// Live rings. Each signal with data gets an equal share of kRingBudgetSamples,
+// between kRingMinCap and kRingCap samples (16 bytes each: time and value). Older
+// data comes from the server's history tiles, which plots read before a ring's
+// oldest sample, so a smaller ring shows the same plot.
 inline constexpr std::size_t kRingCap = 100000;
+inline constexpr std::size_t kRingMinCap = 16384;
+inline constexpr std::size_t kRingBudgetSamples = std::size_t{4} << 20;  // 64 MiB of samples
 
 struct SignalDesc {
     std::uint32_t id = 0;

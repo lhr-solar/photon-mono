@@ -29,6 +29,7 @@ namespace {
 constexpr double kBackoffMs[] = {200.0, 500.0, 1000.0, 2000.0};
 constexpr int kBackoffCount = 4;
 constexpr double kPingMs = 1000.0;     // the server closes a socket silent for 5 s
+constexpr double kAckMs = 100.0;       // ack the last binary message handled this often
 constexpr double kGapLogMs = 5000.0;   // gaps can come in bursts; log one line per interval
 constexpr std::uint16_t kCloseRefused = 1008;
 constexpr double kRunsRefreshMs = 30000.0;  // runs_list again this often (and on reconnect)
@@ -157,9 +158,13 @@ void pumpNativeWs(Client& self, ws::Connection& conn, bool& handshakeOk) {
         self.handleClose("socket flush failed", true);
         return;
     }
-    int pumped = 0;
-    while (auto frame = conn.takeFrame()) {
-        if (++pumped > 512) {
+    // At most kMaxFramesPerTick frames per tick, so a burst cannot stall the UI. The
+    // limit is checked before a frame is taken: takeFrame removes it from the input,
+    // so a frame taken and then left would be lost. The rest wait for the next tick.
+    constexpr int kMaxFramesPerTick = 512;
+    for (int pumped = 0; pumped < kMaxFramesPerTick; ++pumped) {
+        auto frame = conn.takeFrame();
+        if (!frame) {
             break;
         }
         if (frame->opcode == ws::Opcode::Ping) {
@@ -199,6 +204,7 @@ void Client::tick(double nowMs) {
             sendPing(nowMs);
             lastPingMs_ = nowMs;
         }
+        sendAck(nowMs);
         if (nowMs - lastRunsMs_ >= kRunsRefreshMs) {
             lastRunsMs_ = nowMs;
             requestRuns();
@@ -378,7 +384,13 @@ void Client::handleOpen() {
     subscribeDirty_ = true;
     resetVideo();
     arena_.pushLog("socket open, sending hello");
-    send(ctrl2::Hello{"photon-ui", token_});
+    acksOffered_ = false;
+    haveSeq_ = false;
+    ackedAny_ = false;
+    arena_.server.liveRate = ctrl2::LiveRate{};
+    arena_.server.rttMs = -1.0;
+    // acks: this client sends Ack messages once hello_ack offers them (flow control).
+    send(ctrl2::Hello{"photon-ui", token_, true});
 }
 
 void Client::dropTiles() {
@@ -459,6 +471,34 @@ void Client::sendPing(double nowMs) {
     send(ctrl2::Ping{wallNs() / 1000000});
 }
 
+// sendAck tells the server the last binary message this client handled, about every
+// kAckMs while new ones arrive. The server holds tiles and video back while too much
+// is on the way, and thins live data while its oldest unacked message is late.
+void Client::sendAck(double nowMs) {
+    if (!acksOffered_ || !haveSeq_ || (ackedAny_ && lastSeq_ == ackedSeq_) || nowMs - lastAckMs_ < kAckMs) {
+        return;
+    }
+    send(ctrl2::Ack{lastSeq_});
+    ackedSeq_ = lastSeq_;
+    ackedAny_ = true;
+    lastAckMs_ = nowMs;
+}
+
+void Client::applyLiveRate(const ctrl2::LiveRate& rate) {
+    const auto& was = arena_.server.liveRate;
+    if (rate.paused != was.paused || rate.intervalMs != was.intervalMs) {
+        if (rate.paused) {
+            arena_.pushLog("live paused: the link to the server is backed up", true);
+        } else if (rate.intervalMs > 0) {
+            arena_.pushLog("live thinned to low/high/newest per " + std::to_string(rate.intervalMs) +
+                           " ms: the link to the server is slow");
+        } else {
+            arena_.pushLog("live back to every sample");
+        }
+    }
+    arena_.server.liveRate = rate;
+}
+
 namespace {
 
 // The HTTP base of the server a WebSocket URL points at: ws://h:p/v2 -> http://h:p.
@@ -507,13 +547,17 @@ void Client::handleText(std::string_view text) {
         handleTileError(tileErr->qid, tileErr->message);
     } else if (const auto* status = std::get_if<ctrl2::VideoStatus>(&msg)) {
         applyVideoStatus(*status);
+    } else if (const auto* pong = std::get_if<ctrl2::Pong>(&msg)) {
+        // The ping went out at pong->tMs on this machine's clock.
+        arena_.server.rttMs = std::max(0.0, static_cast<double>(wallNs() / 1000000 - pong->tMs));
+    } else if (const auto* rate = std::get_if<ctrl2::LiveRate>(&msg)) {
+        applyLiveRate(*rate);
     } else if (const auto* ticket = std::get_if<ctrl2::ExportTicket>(&msg)) {
         if (!pendingExport_.empty() && !ticket->ticket.empty()) {
             readyExport_ = httpBase(url_) + "/export.csv?" + pendingExport_ + "&ticket=" + ticket->ticket;
             pendingExport_.clear();
         }
     }
-    // Pongs only confirm the socket is alive.
 }
 
 void Client::applyVideoStatus(const ctrl2::VideoStatus& status) {
@@ -593,6 +637,7 @@ void Client::applyHelloAck(const ctrl2::HelloAck& ack) {
     backoffIndex_ = 0;
     lastPingMs_ = 0.0;
     arena_.features = ack.features;
+    acksOffered_ = std::find(ack.features.begin(), ack.features.end(), "acks") != ack.features.end();
     arena_.video.available = std::find(ack.features.begin(), ack.features.end(), "video") != ack.features.end();
     arena_.server.helloOk = true;
     arena_.server.server = ack.server;
@@ -696,6 +741,9 @@ void Client::handleBinary(std::span<const std::uint8_t> bytes) {
         arena_.pushLog("bad binary frame", true);
         return;
     }
+    // Handled by the time this returns; the next ack (from tick) covers it.
+    lastSeq_ = frame->header.seq;
+    haveSeq_ = true;
     switch (frame->header.type) {
         case static_cast<std::uint8_t>(proto2::MsgType::LiveSamples):
             applyLiveSamples(bytes);

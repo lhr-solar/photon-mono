@@ -49,6 +49,16 @@ void ConnectionSettings::draw(UiContext& ui) {
     statusRow("User", ui.arena.server.user);
     statusRow("Live run", ui.arena.server.liveRun);
     statusRow("Catalog", ui.arena.catalogSha.substr(0, 12));
+    const auto& server = ui.arena.server;
+    statusRow("Round trip", server.rttMs < 0.0 ? std::string() : std::to_string(static_cast<int>(server.rttMs)) + " ms");
+    // The server thins live data when this link cannot carry it (protocol-v2 live_rate).
+    std::string live = "every sample";
+    if (server.liveRate.paused) {
+        live = "paused: link backed up";
+    } else if (server.liveRate.intervalMs > 0) {
+        live = "low/high/newest per " + std::to_string(server.liveRate.intervalMs) + " ms";
+    }
+    statusRow("Live data", server.helloOk ? live : std::string());
     statusRow("Signals",
               ui.arena.haveSignalCatalog ? std::to_string(ui.arena.signalCatalog.size()) : std::string());
 

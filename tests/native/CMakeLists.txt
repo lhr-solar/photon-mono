@@ -55,41 +55,56 @@ target_include_directories(photon-export-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 photon_apply_warnings(photon-export-tests)
 add_test(NAME photon-export COMMAND photon-export-tests)
 
-# Protocol v2 probe: the real UI client against a running photon-server, for the
-# end-to-end check. A console tool, so it is not registered with ctest.
-set(PHOTON_CLIENT_HARNESS_SOURCES
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/client.cpp
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/arena.cpp
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/live_v2.cpp
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/video_v2.cpp
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/signal_map.cpp
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/alarms.cpp
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/theme.cpp
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/tile_cache.cpp
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/tile_store.cpp
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/analysis_runtime.cpp
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/page_url.cpp
-    ${CMAKE_SOURCE_DIR}/photon/ui/src/platform.cpp
-)
-add_executable(photon-v2-probe probe_v2.cpp ${PHOTON_CLIENT_HARNESS_SOURCES})
-# photon_ui/arena.hpp pulls in imgui.h (alarms.hpp) and platform.cpp includes SDL.h, so the
-# probe takes both from photon-imgui (headers, the imgui core, SDL2). Only the objects it
-# references are linked; no UI app sources and no GL backends.
-target_link_libraries(photon-v2-probe PRIVATE photon-core photon-imgui)
-target_include_directories(photon-v2-probe PRIVATE ${CMAKE_SOURCE_DIR}/photon/ui/include)
-if(WIN32)
-    target_link_libraries(photon-v2-probe PRIVATE ws2_32)
-endif()
-photon_apply_warnings(photon-v2-probe)
+# The client harness (probe, ring tests, benchmark) compiles UI sources that include
+# imgui.h and SDL.h, which only a native UI build fetches; the headless trees skip it.
+if(PHOTON_NATIVE_UI)
+    # Protocol v2 probe: the real UI client against a running photon-server, for the
+    # end-to-end check. A console tool, so it is not registered with ctest.
+    set(PHOTON_CLIENT_HARNESS_SOURCES
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/client.cpp
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/arena.cpp
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/live_v2.cpp
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/video_v2.cpp
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/signal_map.cpp
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/alarms.cpp
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/theme.cpp
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/tile_cache.cpp
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/tile_store.cpp
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/analysis_runtime.cpp
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/page_url.cpp
+        ${CMAKE_SOURCE_DIR}/photon/ui/src/platform.cpp
+    )
+    add_executable(photon-v2-probe probe_v2.cpp ${PHOTON_CLIENT_HARNESS_SOURCES})
+    # photon_ui/arena.hpp pulls in imgui.h (alarms.hpp) and platform.cpp includes SDL.h, so the
+    # probe takes both from photon-imgui (headers, the imgui core, SDL2). Only the objects it
+    # references are linked; no UI app sources and no GL backends.
+    target_link_libraries(photon-v2-probe PRIVATE photon-core photon-imgui)
+    target_include_directories(photon-v2-probe PRIVATE ${CMAKE_SOURCE_DIR}/photon/ui/include)
+    if(WIN32)
+        target_link_libraries(photon-v2-probe PRIVATE ws2_32)
+    endif()
+    photon_apply_warnings(photon-v2-probe)
 
-# Opt-in performance baseline. Timing is never a ctest pass/fail threshold.
-add_executable(photon-telemetry-bench EXCLUDE_FROM_ALL
-    bench_telemetry.cpp
-    ${PHOTON_CLIENT_HARNESS_SOURCES}
-)
-target_link_libraries(photon-telemetry-bench PRIVATE photon-core photon-imgui)
-target_include_directories(photon-telemetry-bench PRIVATE ${CMAKE_SOURCE_DIR}/photon/ui/include)
-if(WIN32)
-    target_link_libraries(photon-telemetry-bench PRIVATE ws2_32)
+    # The UI's live rings (ClientArena): their own executable, since the arena pulls in
+    # ImGui, which photon-tests does not link.
+    add_executable(photon-arena-tests test_arena_rings.cpp ${PHOTON_CLIENT_HARNESS_SOURCES})
+    target_link_libraries(photon-arena-tests PRIVATE photon-core photon-imgui)
+    target_include_directories(photon-arena-tests PRIVATE ${CMAKE_SOURCE_DIR}/photon/ui/include)
+    if(WIN32)
+        target_link_libraries(photon-arena-tests PRIVATE ws2_32)
+    endif()
+    photon_apply_warnings(photon-arena-tests)
+    add_test(NAME photon-arena COMMAND photon-arena-tests)
+
+    # Opt-in performance baseline. Timing is never a ctest pass/fail threshold.
+    add_executable(photon-telemetry-bench EXCLUDE_FROM_ALL
+        bench_telemetry.cpp
+        ${PHOTON_CLIENT_HARNESS_SOURCES}
+    )
+    target_link_libraries(photon-telemetry-bench PRIVATE photon-core photon-imgui)
+    target_include_directories(photon-telemetry-bench PRIVATE ${CMAKE_SOURCE_DIR}/photon/ui/include)
+    if(WIN32)
+        target_link_libraries(photon-telemetry-bench PRIVATE ws2_32)
+    endif()
+    photon_apply_warnings(photon-telemetry-bench)
 endif()
-photon_apply_warnings(photon-telemetry-bench)
