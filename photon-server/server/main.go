@@ -238,11 +238,13 @@ func main() {
 
 	var wg sync.WaitGroup
 
-	// Append loop
+	// Append loop. appendDone closes once every ingested buffer is on disk.
+	appendDone := make(chan struct{})
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		appendLoop(store, pool, decoder, canConfig.swap, ring, session)
+		close(appendDone)
 		// appendLoop has returned, so nothing else writes to the session now.
 		session.Close(3 * time.Second)
 	}()
@@ -314,6 +316,14 @@ func main() {
 	ingressConnWg.Wait()
 	close(pool.ready)
 
+	// The append loop drains the pool and its disk writer stores what is queued
+	// before the store closes; a disk that will not take them is given up on.
+	select {
+	case <-appendDone:
+	case <-time.After(3 * time.Second):
+		log.Printf("[photon-server] Ingest buffers still not on disk after 3s; closing the store anyway.")
+	}
+
 	// The archiver finishes or abandons its file before the store closes.
 	arc.Stop()
 
@@ -338,13 +348,17 @@ func main() {
 	}
 }
 
-// appendLoop stores each submitted buffer, adds its frames to the live ring,
-// decodes its CAN frames when decoder is not nil, and returns the buffer to the
-// pool. A decoder sent on swap replaces the current one between buffers; nil
-// turns decoding off. session, when not nil, is the frame session the decoders
-// write to; its idle rollup buckets are closed on a timer, here, so the session
-// is only ever touched from this goroutine.
+// appendLoop adds each submitted buffer's frames to the live ring, decodes its
+// CAN frames when decoder is not nil, and then hands the buffer to a disk writer,
+// which stores it and returns it to the pool. Live clients and InfluxDB rows
+// never wait for the disk. A decoder sent on swap replaces the current one
+// between buffers; nil turns decoding off. session, when not nil, is the frame
+// session the decoders write to; its idle rollup buckets are closed on a timer,
+// here, so the session is only ever touched from this goroutine. When pool.ready
+// closes, appendLoop returns once every buffer is on disk.
 func appendLoop(store *StreamStore, pool *batchPool, decoder *canDecoder, swap <-chan *canDecoder, ring *liveRing, session *frameSession) {
+	disk := startDiskWriter(store, pool)
+	defer disk.close()
 	idle := time.NewTicker(rollupIdleCheck)
 	defer idle.Stop()
 	for {
@@ -361,25 +375,65 @@ func appendLoop(store *StreamStore, pool *batchPool, decoder *canDecoder, swap <
 			}
 			batch = b
 		}
-		if store.StoragePressureHigh() {
-			started := time.Now()
-			queueStats.blockStartedNS.Store(started.UnixNano())
-			for store.StoragePressureHigh() {
-				time.Sleep(100 * time.Millisecond)
-			}
-			queueStats.blockStartedNS.Store(0)
-			queueStats.blockedNS.Add(time.Since(started).Nanoseconds())
-		}
-		if _, err := store.Append(batch); err != nil {
-			// Append error during store closure or write failure
-		}
 		ring.appendBuffer(batch)
 		if decoder != nil {
 			decoder.decode(batch)
 		}
-		pool.put(batch)
-		
+		disk.write(batch) // the disk writer owns the buffer from here
 	}
+}
+
+// diskWriter stores ingest buffers on its own goroutine, one at a time and in the
+// order it is given them, and returns each buffer to the pool once it is stored.
+// Its queue holds every pool buffer, so write never blocks: when the disk falls
+// behind (slow writes, or storage pressure), the buffers wait here, the pool runs
+// out, the ingress readers wait for a free buffer, and TCP pushes back on the car,
+// which keeps its unacknowledged batches. Until then, live and decoding go on.
+type diskWriter struct {
+	queue chan []byte
+	done  chan struct{} // closed when the writer has stored every queued buffer
+}
+
+func startDiskWriter(store *StreamStore, pool *batchPool) *diskWriter {
+	w := &diskWriter{queue: make(chan []byte, cap(pool.free)), done: make(chan struct{})}
+	go w.run(store, pool)
+	return w
+}
+
+func (w *diskWriter) run(store *StreamStore, pool *batchPool) {
+	defer close(w.done)
+	for batch := range w.queue {
+		waitStoragePressure(store)
+		// An error means the store is closed or the write failed; the batch is lost
+		// to the segments either way, and the frames already reached live and decoding.
+		_, _ = store.Append(batch)
+		pool.put(batch)
+	}
+}
+
+// write queues batch to be stored. The caller must not touch batch afterwards.
+func (w *diskWriter) write(batch []byte) { w.queue <- batch }
+
+// close takes no more buffers and waits until the queued ones are stored.
+func (w *diskWriter) close() {
+	close(w.queue)
+	<-w.done
+}
+
+// waitStoragePressure waits while the store is over its size limit, and counts
+// the time for the observer. A closed store ends the wait, so shutdown does not
+// hang on a full disk.
+func waitStoragePressure(store *StreamStore) {
+	if !store.StoragePressureHigh() {
+		return
+	}
+	started := time.Now()
+	queueStats.blockStartedNS.Store(started.UnixNano())
+	for store.StoragePressureHigh() && !store.Closed() {
+		time.Sleep(100 * time.Millisecond)
+	}
+	queueStats.blockStartedNS.Store(0)
+	queueStats.blockedNS.Add(time.Since(started).Nanoseconds())
 }
 
 func listenForIngress(

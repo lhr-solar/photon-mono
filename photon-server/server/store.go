@@ -208,6 +208,13 @@ func (s *StreamStore) StoragePressureHigh() bool {
 	return s.pressureLocked()
 }
 
+// Closed reports whether Close has been called.
+func (s *StreamStore) Closed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
 func (s *StreamStore) pressureLocked() bool {
 	return s.maxBytes > 0 && s.diskBytes >= s.maxBytes
 }
