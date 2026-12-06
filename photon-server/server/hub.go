@@ -39,17 +39,18 @@ type hub struct {
 	gate        *ClientGate
 	verifier    *accessVerifier // Cloudflare Access check; nil when that listener is off
 	webDir      string          // static bundle served at /; empty for none
-	trustCFIP   bool            // count loopback clients by CF-Connecting-IP (-trust-cf-ip)
-	liveRun     func() string   // the frame session ID, or "" when there is none
-	ring        *liveRing       // the recent CAN frames that live clients read
-	liveWindow  time.Duration   // how far back a new subscription starts (-live-seconds); 0 = the oldest frame
-	querier     *influxQuerier  // history queries; nil when InfluxDB is off
-	coverage    runCoverage     // seconds with data per run, for the runs list
-	tiles       *tileCache      // the sealed tiles of the live run
-	tilesServed atomic.Uint64   // tile requests answered
-	tileStalls  atomic.Uint64   // streaming tiles stopped because the client read nothing
-	spans       runSpans        // the spans of runs, read from the session table
-	tickets     *exportTickets  // one-time tickets for /export.csv
+	mcpURL      string
+	trustCFIP   bool           // count loopback clients by CF-Connecting-IP (-trust-cf-ip)
+	liveRun     func() string  // the frame session ID, or "" when there is none
+	ring        *liveRing      // the recent CAN frames that live clients read
+	liveWindow  time.Duration  // how far back a new subscription starts (-live-seconds); 0 = the oldest frame
+	querier     *influxQuerier // history queries; nil when InfluxDB is off
+	coverage    runCoverage    // seconds with data per run, for the runs list
+	tiles       *tileCache     // the sealed tiles of the live run
+	tilesServed atomic.Uint64  // tile requests answered
+	tileStalls  atomic.Uint64  // streaming tiles stopped because the client read nothing
+	spans       runSpans       // the spans of runs, read from the session table
+	tickets     *exportTickets // one-time tickets for /export.csv
 
 	video       *VideoStore   // the video clients read; nil when there is none
 	videoFrames atomic.Uint64 // video frames queued for clients
@@ -83,6 +84,7 @@ func newHub(cfg *Config, gate *ClientGate, liveRun func() string, ring *liveRing
 	h := &hub{
 		gate:         gate,
 		webDir:       cfg.WebDir,
+		mcpURL:       resolveMcpURL(),
 		trustCFIP:    cfg.TrustCFIP,
 		liveRun:      liveRun,
 		ring:         ring,
@@ -151,6 +153,10 @@ func (h *hub) handler(cf bool) http.Handler {
 	mux.HandleFunc("GET /export.csv", func(w http.ResponseWriter, r *http.Request) {
 		h.serveExport(w, r, cf)
 	})
+	mcp := mcpProxy(h.mcpURL)
+	for _, p := range mcpPaths {
+		mux.Handle(p, mcp)
+	}
 	if h.webDir != "" {
 		mux.Handle("/", http.FileServer(http.Dir(h.webDir)))
 	}

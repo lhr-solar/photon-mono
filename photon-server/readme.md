@@ -60,6 +60,8 @@ By hand:
 
 `photon-server -h` lists the remaining flags (ports, data dir, web dir). You should not need them; the defaults are the deployed topology. With `-web-dir <folder>` the server also serves that folder at `/`; the station bundle does this with its `ui` folder, so the page is at `http://127.0.0.1:6900/photon.html`.
 
+The server forwards `/mcp` and its Google sign-in paths to the [Photon MCP](gamma/README.md) server, `database-mcp` on `127.0.0.1:9100` (`PHOTON_MCP_URL` to change it). The MCP server checks every request. The page's **Agent link** button copies the address for users' own agents.
+
 ## Storage
 
 The TSDB writer (`photon-index`) is retired, so this section covers the video store only:

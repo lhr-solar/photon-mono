@@ -41,6 +41,41 @@ EM_JS(void, photon_copy_screen_param, (char* buf, int n), {
     }
     stringToUTF8(s, buf, n);
 });
+
+// Copies the MCP link users paste into their own agent. It comes from database-mcp's
+// resource metadata, which photon-server forwards, so it is the public address that
+// Google sign-in expects even when this page was opened on loopback.
+// Status: 0 idle, 1 working, 2 copied, 3 unavailable.
+EM_JS(void, photon_agent_link_copy, (), {
+    var show = function(s) {
+        Module.photonAgentLink = s;
+        setTimeout(function() { Module.photonAgentLink = 0; }, 3000);
+    };
+    Module.photonAgentLink = 1;
+    // The metadata is cacheable for an hour; ask the server so "Unavailable" is current.
+    fetch("/.well-known/oauth-protected-resource/mcp", {cache: "no-store"})
+        .then(function(r) {
+            if (!r.ok) {
+                throw new Error("HTTP " + r.status);
+            }
+            return r.json();
+        })
+        .then(function(meta) {
+            var link = meta.resource;
+            var manual = function() {
+                window.prompt("Copy this link into your agent:", link);
+                Module.photonAgentLink = 0;
+            };
+            if (!navigator.clipboard || !window.isSecureContext) {
+                manual();
+                return;
+            }
+            return navigator.clipboard.writeText(link).then(function() { show(2); }, manual);
+        })
+        .catch(function() { show(3); });
+});
+
+EM_JS(int, photon_agent_link_status, (), { return Module.photonAgentLink | 0; });
 // clang-format on
 #else
 extern "C" void photon_copy_screen_param(char* buf, int n);
@@ -48,6 +83,21 @@ extern "C" void photon_copy_screen_param(char* buf, int n);
 
 namespace photon::ui {
 namespace {
+
+#ifdef __EMSCRIPTEN__
+void drawAgentLink(ImVec2 size) {
+    const int status = photon_agent_link_status();
+    const char* label = status == 2 ? "Copied" : status == 3 ? "Unavailable" : "Agent link";
+    if (ImGui::Button(label, size) && status != 1) {
+        photon_agent_link_copy();
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(status == 3 ? "The MCP server is not running, or Google sign-in is not set up."
+                                      : "Copy a link for your own agent (Claude, Claude Code, Codex).\n"
+                                        "It asks you to sign in with Google.");
+    }
+}
+#endif
 
 // The live run on the server, or "--" before hello_ack.
 std::string sourceStatus(const ClientArena& arena, bool helloOk) {
@@ -436,28 +486,44 @@ void App::drawTitlebar(ImVec2 size) {
     }
     const ImVec2 antSz = ImGui::CalcTextSize(antBuf);
     const ImVec2 clockSz = ImGui::CalcTextSize(clock);
-    const bool onLive = static_cast<proto::TimelineMode>(tl.mode) == proto::TimelineMode::Live &&
-                        !arena_.catalogPinned();
+    const bool onLive =
+        static_cast<proto::TimelineMode>(tl.mode) == proto::TimelineMode::Live && !arena_.catalogPinned();
     const LinkStatus& link = arena_.alarms().link();
     const std::string linkText = onLive ? linkLabel(link) : std::string();
     const ImVec4 linkColor = link.health == LinkHealth::Stale ? theme::warning() : theme::danger();
     const ImVec2 linkSz = linkText.empty() ? ImVec2(0.0f, 0.0f) : ImGui::CalcTextSize(linkText.c_str());
     const float themeW = 64.0f;
-    const float clusterW = themeW + clusterGap + stateSz.x + ImGui::GetStyle().FramePadding.x * 2.0f + clusterGap +
-                           sourceSz.x + clusterGap + antSz.x +
-                           (linkText.empty() ? 0.0f : clusterGap + linkSz.x) + clusterGap + clockSz.x;
+#ifdef __EMSCRIPTEN__
+    const float agentW = ImGui::CalcTextSize("Unavailable").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+#else
+    const float agentW = 0.0f;
+#endif
+    const float clusterW = (agentW > 0.0f ? agentW + clusterGap : 0.0f) + themeW + clusterGap + stateSz.x +
+                           ImGui::GetStyle().FramePadding.x * 2.0f + clusterGap + sourceSz.x + clusterGap +
+                           antSz.x + (linkText.empty() ? 0.0f : clusterGap + linkSz.x) + clusterGap +
+                           clockSz.x;
     if (compact) {
         ImGui::SameLine();
         if (ImGui::SmallButton("Controls")) ImGui::OpenPopup("##controls");
         ImGui::SameLine();
         if (ImGui::SmallButton(client_.stateLabel())) openConnection_ = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Connection settings");
+#ifdef __EMSCRIPTEN__
+        ImGui::SameLine();
+        drawAgentLink(ImVec2(agentW, btnH));
+#endif
     }
     const bool controlsOpen = compact && ImGui::BeginPopup("##controls");
     if (!compact || controlsOpen) {
         if (!compact) ImGui::SetCursorScreenPos(ImVec2(p1.x - clusterW - pad.x, p0.y + pad.y));
         ImGui::BeginGroup();
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(clusterGap, 0.0f));
+#ifdef __EMSCRIPTEN__
+        if (!compact) {
+            drawAgentLink(ImVec2(agentW, btnH));
+            ImGui::SameLine();
+        }
+#endif
         theme::drawSwitcher(ImVec2(themeW, btnH));
         if (!compact) ImGui::SameLine();
         ImGui::AlignTextToFramePadding();

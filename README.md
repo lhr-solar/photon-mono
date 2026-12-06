@@ -108,6 +108,8 @@ photon station                         the PC: the server and the page it serves
 
 `PHOTON_PASSWORD` defaults to `laptop`. `PHOTON_DATA_DIR` defaults to `data\` in this repo. Flags after the use case are passed through to `photon-server` or `photon-ui`. Add `--dry-run` to any command to print what it would run.
 
+On Ubuntu, `scripts/photon.sh build` runs `./photon build station --config Release`, and `scripts/photon.sh station` serves that bundle at http://127.0.0.1:6900/photon.html by default. Flags passed to `scripts/photon.sh station` go to `photon-server`.
+
 `Photon/` stays its own repo. That tree is the native desktop client and the embedded sharepoint.
 
 InfluxDB 3 Core and Grafana are installed programs on the PC. They bind to `127.0.0.1`. Dashboard JSON for those panels belongs in `dashboards/`.
