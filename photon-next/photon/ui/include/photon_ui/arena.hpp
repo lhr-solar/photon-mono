@@ -7,6 +7,7 @@
 #include "photon_ui/catalog.hpp"
 #include "photon_ui/live_v2.hpp"
 #include "photon_ui/signal_map.hpp"
+#include "photon_ui/telemetry.hpp"
 #include "photon_ui/tile_cache.hpp"
 #include "photon_ui/video_v2.hpp"
 
@@ -113,7 +114,7 @@ public:
     ClientArena();
 
     void clearTelemetry();
-    void ingestTelemetry(std::span<const proto::TelemetryBlock> blocks);
+    void ingestTelemetry(std::span<const TelemetryBlock> blocks);
     void ingestGap(std::int64_t fromNs, std::int64_t toNs);
     // Sets the live cursor to the server's now, in Unix ms. min and max come
     // from the rings the client has.

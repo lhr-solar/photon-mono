@@ -62,10 +62,10 @@ std::unordered_map<std::uint32_t, std::uint32_t> remapIds(const std::vector<ctrl
     return remap;
 }
 
-std::vector<proto::TelemetryBlock> liveBlocks(const proto2::LiveSamples& live, std::uint32_t serverCount) {
+std::vector<TelemetryBlock> liveBlocks(const proto2::LiveSamples& live, std::uint32_t serverCount) {
     // Times in Unix ms as a double: 1.8e12 ms keeps about 0.25 us.
     const double baseMs = static_cast<double>(live.baseNs) / 1e6;
-    std::vector<proto::TelemetryBlock> blocks;
+    std::vector<TelemetryBlock> blocks;
     std::unordered_map<std::uint32_t, std::size_t> blockOf;
     for (const auto& rec : live.records) {
         if (rec.signal >= serverCount || !std::isfinite(rec.value)) {

@@ -1,9 +1,9 @@
 #pragma once
 
 #include "photon/control_v2.hpp"
-#include "photon/protocol.hpp"
 #include "photon/protocol_v2.hpp"
 #include "photon_ui/catalog.hpp"
+#include "photon_ui/telemetry.hpp"
 
 #include "photon/control.hpp"
 
@@ -47,7 +47,7 @@ std::unordered_map<std::uint32_t, std::uint32_t> remapIds(const std::vector<ctrl
 // one block per signal, in record order. Times are Unix ms: base_ns / 1e6 plus
 // dt_us / 1e3. A record for an index >= serverCount, or a value that is not a
 // finite number, is dropped.
-std::vector<proto::TelemetryBlock> liveBlocks(const proto2::LiveSamples& live, std::uint32_t serverCount);
+std::vector<TelemetryBlock> liveBlocks(const proto2::LiveSamples& live, std::uint32_t serverCount);
 
 // The server indexes (client id - 1) to send in a subscribe, sorted. Ids that are
 // 0 or past serverCount are left out: the server refuses a set with a stale index.

@@ -116,7 +116,7 @@ void ClientArena::clearTelemetry() {
     resetLinkClock();
 }
 
-void ClientArena::ingestTelemetry(std::span<const proto::TelemetryBlock> blocks) {
+void ClientArena::ingestTelemetry(std::span<const TelemetryBlock> blocks) {
     if (catalogPinned()) {
         return;
     }
