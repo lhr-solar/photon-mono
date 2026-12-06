@@ -23,7 +23,12 @@ const (
 	v2WriteTimeout = 5 * time.Second
 	v2SendQueue    = 64 // control messages queued for a client before it is too slow
 	v2LiveQueue    = 4  // live messages queued for a client; the pusher waits when full
+	v2TileQueue    = 4  // tile pieces queued for a client; the tile sender waits when full
 	v2BulkQueue    = 16 // bulk messages queued for a client (video, later)
+	// v2LiveBurst is how many live messages the writer sends in a row while tile
+	// pieces wait. Then one tile piece goes, so a busy live stream cannot starve
+	// tiles into tileSendStall, and live waits behind at most one tile piece.
+	v2LiveBurst    = 8
 	v2HelloTimeout = 5 * time.Second
 	v2IdleTimeout  = 5 * time.Second // a client silent this long is dropped
 	v2StopTimeout  = 2 * time.Second
@@ -64,6 +69,7 @@ type hub struct {
 	authFailures atomic.Uint64 // hello, token and Access JWT rejections
 	gaps         atomic.Uint64 // gap messages sent to live clients that fell behind
 	liveSamples  atomic.Uint64 // decoded samples sent to live clients
+	livePauses   atomic.Uint64 // times live data paused for a client's backed-up link
 
 	mu         sync.Mutex
 	clients    map[*v2Client]struct{} // clients past hello
@@ -185,13 +191,16 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
 	defer conn.CloseNow()
 	conn.SetReadLimit(v2ReadLimit)
 
-	user, ok := h.admitHello(r.Context(), conn, ip, email, cf)
+	user, acks, ok := h.admitHello(r.Context(), conn, ip, email, cf)
 	if !ok {
 		return
 	}
 	c := newV2Client(conn)
 	c.hub = h
 	c.user = user
+	if acks {
+		c.flow.enable()
+	}
 	h.register(c, user)
 	go c.writeLoop()
 	go c.pushLive(h)
@@ -209,8 +218,9 @@ func (h *hub) verifyAccess(r *http.Request) (string, error) {
 }
 
 // admitHello reads the first message, which must be a hello that passes the
-// login, and returns the user it names. A connection that fails is closed here.
-func (h *hub) admitHello(ctx context.Context, conn *wsConn, ip, email string, cf bool) (string, bool) {
+// login, and returns the user it names and whether the client sends acks. A
+// connection that fails is closed here.
+func (h *hub) admitHello(ctx context.Context, conn *wsConn, ip, email string, cf bool) (user string, acks, ok bool) {
 	rctx, cancel := context.WithTimeout(ctx, h.helloTimeout)
 	typ, data, err := conn.Read(rctx)
 	cancel()
@@ -218,24 +228,25 @@ func (h *hub) admitHello(ctx context.Context, conn *wsConn, ip, email string, cf
 		Type     string `json:"type"`
 		Protocol int    `json:"protocol"`
 		Token    string `json:"token"`
+		Acks     bool   `json:"acks"`
 	}
 	if err != nil || typ != wsText || json.Unmarshal(data, &hello) != nil || hello.Type != "hello" {
 		h.reject(conn, ip, "hello expected")
-		return "", false
+		return "", false, false
 	}
 	if hello.Protocol != v2Protocol {
 		_ = writeV2(conn, encodeV2(v2Error{Type: "error", Code: "protocol", Message: "protocol 2 required"}))
 		h.reject(conn, ip, "protocol 2 required")
-		return "", false
+		return "", false, false
 	}
 	if cf {
-		return email, true
+		return email, hello.Acks, true
 	}
 	if err := h.gate.CheckToken(ip, hello.Token); err != nil {
 		h.reject(conn, ip, "bad token")
-		return "", false
+		return "", false, false
 	}
-	return "lan:" + ip, true
+	return "lan:" + ip, hello.Acks, true
 }
 
 // reject closes a connection that failed its hello or its login, with policy
@@ -252,7 +263,8 @@ func (h *hub) reject(conn *wsConn, ip, reason string) {
 func (h *hub) register(c *v2Client, user string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	features := []string{"catalog", "live", "runs", "tiles"}
+	// "acks": the server takes ack messages, so a client may send them (flow.go).
+	features := []string{"acks", "catalog", "live", "runs", "tiles"}
 	if h.video != nil {
 		features = append(features, "video")
 	}
@@ -306,19 +318,26 @@ func (h *hub) closeClients(ctx context.Context) {
 }
 
 // v2Client is one connection past hello. From registration on, only its writer
-// goroutine writes to conn; everything else queues on one of the three queues.
+// goroutine writes to conn; everything else queues on one of the four queues.
 type v2Client struct {
 	conn    *wsConn
 	hub     *hub          // the hub the client is on; set before its reader starts
 	user    string        // who logged in, as hello_ack names them
 	control chan outMsg   // replies and catalogs; sent first
-	live    chan outMsg   // LiveSamples, Gap and tile pieces; the sender waits when full
+	live    chan outMsg   // LiveSamples and Gap; the pusher waits when full
+	tileQ   chan outMsg   // tile pieces, and a tile_error that must follow them; after live
 	bulk    chan outMsg   // bulk data such as video; sent when the others are empty
+	liveRun int           // live messages sent since the last tile piece; the writer's own
 	done    chan struct{} // closed when the connection's handler returns
 	closing sync.Once     // closes a client whose control queue is full, once
 
 	sub   atomic.Pointer[liveSub] // the message IDs the client subscribed to, or nil
 	resub chan struct{}           // says the subscription changed; cap 1
+
+	flow flowState // what the client has acked, when its hello said acks (flow.go)
+	// What the pusher does about a backed-up link, for the observer (live_thin.go).
+	liveThinNS atomic.Int64 // the thinning interval; 0 sends every sample
+	livePaused atomic.Bool  // live data waits for the link
 
 	tileMu sync.Mutex
 	tiles  map[uint32]*tileRequest // tile requests in flight, by qid
@@ -350,6 +369,7 @@ func newV2Client(conn *wsConn) *v2Client {
 		conn:    conn,
 		control: make(chan outMsg, v2SendQueue),
 		live:    make(chan outMsg, v2LiveQueue),
+		tileQ:   make(chan outMsg, v2TileQueue),
 		bulk:    make(chan outMsg, v2BulkQueue),
 		done:    make(chan struct{}),
 		resub:   make(chan struct{}, 1),
@@ -388,30 +408,67 @@ func (c *v2Client) enqueueError(code, message string) {
 	c.enqueue(encodeV2(v2Error{Type: "error", Code: code, Message: message}))
 }
 
-// next returns the message to send next: control first, then live, then bulk.
-// It waits while all three are empty, and returns false once the client is done.
+// next returns the message to send next: control first, then live, then tile
+// pieces, then bulk. After v2LiveBurst live messages in a row, a waiting tile piece
+// goes before the next live one. While the client has v2FlowWindow bytes in flight,
+// tile pieces and bulk wait for an ack; control and live still go. It waits while
+// nothing can be sent, and returns false once the client is done. Only the writer
+// calls it.
 func (c *v2Client) next() (outMsg, bool) {
-	select {
-	case m := <-c.control:
-		return m, true
-	default:
-	}
-	select {
-	case m := <-c.control:
-		return m, true
-	case m := <-c.live:
-		return m, true
-	default:
-	}
-	select {
-	case m := <-c.control:
-		return m, true
-	case m := <-c.live:
-		return m, true
-	case m := <-c.bulk:
-		return m, true
-	case <-c.done:
-		return outMsg{}, false
+	for {
+		select {
+		case m := <-c.control:
+			return m, true
+		default:
+		}
+		held := c.flow.held()
+		if !held && c.liveRun >= v2LiveBurst {
+			select {
+			case m := <-c.tileQ:
+				c.liveRun = 0
+				return m, true
+			default:
+			}
+		}
+		select {
+		case m := <-c.live:
+			c.liveRun++
+			return m, true
+		default:
+		}
+		if held {
+			select {
+			case m := <-c.control:
+				return m, true
+			case m := <-c.live:
+				c.liveRun++
+				return m, true
+			case <-c.flow.acks():
+				continue // look again: the ack may have made room
+			case <-c.done:
+				return outMsg{}, false
+			}
+		}
+		select {
+		case m := <-c.tileQ:
+			c.liveRun = 0
+			return m, true
+		default:
+		}
+		select {
+		case m := <-c.control:
+			return m, true
+		case m := <-c.live:
+			c.liveRun++
+			return m, true
+		case m := <-c.tileQ:
+			c.liveRun = 0
+			return m, true
+		case m := <-c.bulk:
+			return m, true
+		case <-c.done:
+			return outMsg{}, false
+		}
 	}
 }
 
@@ -430,6 +487,8 @@ func (c *v2Client) writeLoop() {
 		}
 		if m.typ == wsBinary {
 			binary.LittleEndian.PutUint32(m.data[4:8], seq)
+			// Recorded before the write, so an ack that comes back at once finds it.
+			c.flow.wrote(seq, len(m.data), time.Now())
 			seq++
 		}
 		err := writeWS(c.conn, m.typ, m.data)
@@ -441,13 +500,15 @@ func (c *v2Client) writeLoop() {
 	}
 }
 
-// releaseQueued gives back the pool buffers of the live and bulk messages still
-// queued. Messages queued after this may keep their buffers; they are then left to
-// the garbage collector.
+// releaseQueued gives back the pool buffers of the live, tile and bulk messages
+// still queued. Messages queued after this may keep their buffers; they are then
+// left to the garbage collector.
 func (c *v2Client) releaseQueued() {
 	for {
 		select {
 		case m := <-c.live:
+			m.release()
+		case m := <-c.tileQ:
 			m.release()
 		case m := <-c.bulk:
 			m.release()
@@ -489,6 +550,8 @@ func (c *v2Client) handle(typ wsMessageType, data []byte) {
 	switch msg.Type {
 	case "ping":
 		c.enqueue(encodeV2(v2Pong{Type: "pong", TMS: msg.TMS}))
+	case "ack":
+		c.handleAck(data)
 	case "subscribe":
 		c.subscribe(data)
 	case "runs_list":
@@ -508,6 +571,20 @@ func (c *v2Client) handle(typ wsMessageType, data []byte) {
 	default:
 		c.enqueueError("unknown_type", msg.Type+" is not supported yet")
 	}
+}
+
+// handleAck takes an ack: the seq of the last binary message the client handled.
+// An ack without a seq is an error; one from a client whose hello did not say acks
+// changes nothing.
+func (c *v2Client) handleAck(data []byte) {
+	var msg struct {
+		Seq *uint32 `json:"seq"`
+	}
+	if err := json.Unmarshal(data, &msg); err != nil || msg.Seq == nil {
+		c.enqueueError("bad_ack", "ack needs the seq of a binary message")
+		return
+	}
+	c.flow.ack(*msg.Seq, time.Now())
 }
 
 // v2HelloAck is the reply to a good hello.

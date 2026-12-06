@@ -38,6 +38,10 @@ side").
 - A multi-sample message (several readings of one sensor per frame) gives one record per reading, each at
   its own time. A multiplexed message gives records only for the signals on the page it carried.
 - A signal that does not decode (frame too short, NaN/infinite float) gives no record.
+- One signal's times always increase: the car stamps frames in whole ms, so when a message comes in a
+  burst (the BPS's cell taps, several per ms), each repeat of a time is sent 1 µs after the one before.
+  A client may drop a sample that is not newer than its signal's last one; that only drops the frames a
+  `subscribe` sends again. (InfluxDB rows are kept apart the same way, by 1 ns.)
 
 ### `0x21` Gap
 The client fell behind the live ring; frames between the two times were skipped.
@@ -101,7 +105,7 @@ A frame with a missing piece is dropped; the decoder waits for the next keyframe
 
 | `type` | Direction | Fields |
 |---|---|---|
-| `hello` | C → S | `protocol` (2), `client`, `token` (LAN listener only; browsers cannot set WebSocket headers) |
+| `hello` | C → S | `protocol` (2), `client`, `token` (LAN listener only; browsers cannot set WebSocket headers), `acks` (the client sends `ack` when offered; flow control, below) |
 | `hello_ack` | S → C | `protocol`, `server`, `user`, `server_time_ns`, `catalog_sha`, `live_run`, `levels` (bucket ms per level), `features` |
 | `catalog` | S → C | sent after `hello_ack` and whenever the DBCs change; when decoding turns off, an empty one (`sha` `""`, no messages); see below |
 | `subscribe` | C → S | `signals`: catalog signal indexes. Replaces the previous set; `[]` stops live data |
@@ -114,6 +118,8 @@ A frame with a missing piece is dropped; the decoder waits for the next keyframe
 | `video_seek` | C → S | `qid`, `t_ms` |
 | `video_status` | S → C | `mode`, `t_ms`, `clock` (provenance), optional `qid` (after a seek), optional `gap` `{from_ms, to_ms, reason}`: `none` (no video recorded then; show "No video recorded HH:MM:SS–HH:MM:SS"), `archived` (stored elsewhere, not on the server), `stale` (live: camera silent since `from_ms`, `to_ms` 0). Replay keeps following the timeline through a gap; a plain status follows when video flows again |
 | `ping` / `pong` | both | `t_ms`; every 1 s, socket closed after 5 s silent |
+| `ack` | C → S | `seq` of the last binary message the client handled; about every 100 ms while new ones arrive. Only when `hello` said `acks` and `hello_ack.features` has `"acks"` |
+| `live_rate` | S → C | `interval_ms`, `paused`: how live data is thinned for this client's link (flow control, below). `interval_ms` 0 is every sample |
 | `export_ticket_request` | C → S | — (answered with `error` `history_off` when the server has no InfluxDB) |
 | `export_ticket` | S → C | `ticket`, `ttl_ms` (60000): one use of `GET /export.csv`, below |
 | `error` | S → C | `code`, `message` |
@@ -156,8 +162,30 @@ A frame with a missing piece is dropped; the decoder waits for the next keyframe
   the cache when it is older than the live view window (~10 min) or the cap is reached, and the cache
   empties when the run ends. Tiles of past runs come straight from InfluxDB. There is no video replay cache.
 - A client whose live cursor falls off the ring jumps to the newest frame and gets a `Gap`.
+- Send order on one socket: control messages, then `LiveSamples`/`Gap`, then `Tile` pieces, then
+  `VideoChunk`. While live data keeps coming, one waiting tile piece goes after every 8 live messages, so
+  tiles still arrive and live waits behind at most one tile piece. A `tile_error` for a failed read follows
+  that request's pieces; one for a stalled request comes as a control message, ahead of them.
 - The live ring keeps raw frames (24 B each); each client's pusher decodes only the messages its
   subscribed signals are in, with the same decoder that writes InfluxDB.
+
+### Flow control (clients that ack)
+Behind Cloudflare the server writes to `cloudflared` on loopback, which takes bytes as fast as they come, so
+a slow browser link fills buffers downstream of the server, where the send order above no longer holds.
+A client that sends `acks: true` in `hello`, and sees `"acks"` in `hello_ack.features`, sends `ack` with
+the `seq` of the last binary message it handled. A client that does not is never held back or thinned.
+
+- **Bytes in flight** (binary bytes sent and not acked): at 256 KiB, `Tile` pieces and `VideoChunk` wait
+  for an ack; control messages and live data still go. The waiting pieces count toward the tile and video
+  stall limits, so a link that takes nothing ends a tile with `tile_error` and skips video to a keyframe.
+- **Queueing delay** (how long the oldest unacked message has been out, less the shortest round trip in
+  the last 30 s): at 500 ms or more and not falling, the server thins live data, at most one step a
+  second: each signal sends its **lowest, highest and newest** sample per interval (10 ms, then doubling
+  up to 1 s), each at its own time, so spikes and the latest value still show. After 5 s at 150 ms or
+  less it halves the interval, down to every sample again.
+- At 2.5 s or more live data **pauses** until the delay falls; the ring moves on meanwhile, so a long
+  pause ends in a `Gap`, and the client fills the hole from tiles.
+- Every change is sent as `live_rate`; the client shows it (the connection popup) and logs it.
 
 ## Login
 - **Cloudflare listener:** the request must carry `Cf-Access-Jwt-Assertion`. The server checks its

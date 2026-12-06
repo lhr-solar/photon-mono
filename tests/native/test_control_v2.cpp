@@ -131,6 +131,23 @@ void testRoundTripEveryAlternative() {
     noToken.client = "test-client";
     expectRoundTrip(noToken);
 
+    c2::Hello acks;
+    acks.client = "test-client";
+    acks.acks = true;
+    expectRoundTrip(acks);
+
+    c2::Ack ack;
+    ack.seq = 4'000'000'000u;
+    expectRoundTrip(ack);
+
+    c2::LiveRate thinned;
+    thinned.intervalMs = 40;
+    expectRoundTrip(thinned);
+    c2::LiveRate paused;
+    paused.intervalMs = 1000;
+    paused.paused = true;
+    expectRoundTrip(paused);
+
     expectRoundTrip(sampleHelloAck());
     expectRoundTrip(sampleCatalog());
 
@@ -202,7 +219,10 @@ void testRoundTripEveryAlternative() {
 void testExactJsonText() {
     c2::Hello hello;
     hello.client = "c";
-    CHECK(c2::serialize(hello) == R"({"client":"c","protocol":2,"token":"","type":"hello"})");
+    CHECK(c2::serialize(hello) == R"({"acks":false,"client":"c","protocol":2,"token":"","type":"hello"})");
+    hello.acks = true;
+    CHECK(c2::serialize(hello) == R"({"acks":true,"client":"c","protocol":2,"token":"","type":"hello"})");
+    CHECK(c2::serialize(c2::Ack{7}) == R"({"seq":7,"type":"ack"})");
     CHECK(c2::serialize(c2::Subscribe{}) == R"({"signals":[],"type":"subscribe"})");
     CHECK(c2::serialize(c2::RunsList{}) == R"({"type":"runs_list"})");
     CHECK(c2::serialize(c2::ExportTicketRequest{}) == R"({"type":"export_ticket_request"})");
@@ -477,6 +497,24 @@ void testVideoStatusGap() {
     CHECK(!c2::parse(R"({"type":"video_status","mode":"live","t_ms":5,"clock":"x","qid":-1})").has_value());
 }
 
+// live_rate as the server sends it, and the defaults when fields are missing.
+void testLiveRateFromServer() {
+    const auto rate = c2::parse(R"({"type":"live_rate","interval_ms":80,"paused":false})");
+    CHECK(rate.has_value());
+    if (rate) {
+        const auto* r = std::get_if<c2::LiveRate>(&*rate);
+        CHECK(r != nullptr && r->intervalMs == 80 && !r->paused);
+    }
+    const auto bare = c2::parse(R"({"type":"live_rate"})");
+    CHECK(bare.has_value());
+    if (bare) {
+        const auto* r = std::get_if<c2::LiveRate>(&*bare);
+        CHECK(r != nullptr && r->intervalMs == 0 && !r->paused);
+    }
+    CHECK(!c2::parse(R"({"type":"live_rate","paused":1})").has_value());
+    CHECK(!c2::parse(R"({"type":"ack","seq":-1})").has_value());
+}
+
 }  // namespace
 
 void runControlV2Tests() {
@@ -491,4 +529,5 @@ void runControlV2Tests() {
     testParseRejectsBadInput();
     testParseDeepNesting();
     testVideoStatusGap();
+    testLiveRateFromServer();
 }

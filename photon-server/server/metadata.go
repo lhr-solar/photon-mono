@@ -106,6 +106,9 @@ type ClientsMetadata struct {
 	LiveSubscribers int    `json:"live_subscribers"`  // clients with at least one subscribed signal
 	LiveGaps        uint64 `json:"live_gaps"`         // gap messages sent to clients that fell behind
 	LiveSamplesSent uint64 `json:"live_samples_sent"` // decoded samples sent to live clients
+	LiveThinned     int    `json:"live_thinned"`      // clients whose live data is thinned now, for a backed-up link
+	LivePaused      int    `json:"live_paused"`       // clients whose live data waits for their link now
+	LivePauses      uint64 `json:"live_pauses"`       // times live data paused for a client's link
 
 	TilesServed           uint64 `json:"tiles_served"`             // tile requests answered
 	TileStalls            uint64 `json:"tile_stalls"`              // streaming tiles stopped because the client read nothing
@@ -126,10 +129,16 @@ func clientsMetadata(h *hub) ClientsMetadata {
 		return ClientsMetadata{}
 	}
 	h.mu.Lock()
-	clients, subscribers, videoClients := len(h.clients), 0, 0
+	clients, subscribers, videoClients, thinned, paused := len(h.clients), 0, 0, 0, 0
 	for c := range h.clients {
 		if sub := c.sub.Load(); sub != nil && sub.any {
 			subscribers++
+		}
+		if c.liveThinNS.Load() > 0 {
+			thinned++
+		}
+		if c.livePaused.Load() {
+			paused++
 		}
 		if c.videoStreaming() {
 			videoClients++
@@ -147,6 +156,9 @@ func clientsMetadata(h *hub) ClientsMetadata {
 		LiveSubscribers: subscribers,
 		LiveGaps:        h.gaps.Load(),
 		LiveSamplesSent: h.liveSamples.Load(),
+		LiveThinned:     thinned,
+		LivePaused:      paused,
+		LivePauses:      h.livePauses.Load(),
 		TilesServed:     h.tilesServed.Load(),
 		TileStalls:      h.tileStalls.Load(),
 		VideoClients:    videoClients,

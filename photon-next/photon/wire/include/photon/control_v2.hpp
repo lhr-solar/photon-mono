@@ -16,9 +16,11 @@ namespace photon::ctrl2 {
 inline constexpr int kProtocolVersion = 2;
 
 // C -> S. token is empty when the client has none (Cloudflare or no password).
+// acks says the client sends Ack messages when hello_ack offers "acks".
 struct Hello {
     std::string client;
     std::string token;
+    bool acks = false;
 };
 
 // S -> C. serverTimeNs is read through a double, so it is good to about 256 ns.
@@ -144,6 +146,21 @@ struct Pong {
     std::int64_t tMs = 0;
 };
 
+// C -> S. The seq of the last binary message the client handled, so the server
+// knows what is still on the way (flow control). Sent only when hello_ack offers
+// "acks".
+struct Ack {
+    std::uint32_t seq = 0;
+};
+
+// S -> C. How the server thins this client's live data for a backed-up link:
+// intervalMs 0 is every sample; otherwise each signal sends its lowest, highest and
+// newest sample per interval. paused is set while live data waits for the link.
+struct LiveRate {
+    std::int64_t intervalMs = 0;
+    bool paused = false;
+};
+
 // C -> S. Asks for a ticket for GET /export.csv.
 struct ExportTicketRequest {};
 
@@ -161,7 +178,7 @@ struct Error {
 
 using Message = std::variant<Hello, HelloAck, Catalog, Subscribe, RunsList, Runs, TileRequest, TileCancel,
                              TileError, VideoSubscribe, VideoSeek, VideoStatus, Ping, Pong, ExportTicketRequest,
-                             ExportTicket, Error>;
+                             ExportTicket, Error, Ack, LiveRate>;
 
 std::string serialize(const Message& msg);
 // parse returns nullopt for text that is not a JSON object, has no known "type",

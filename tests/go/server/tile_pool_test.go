@@ -69,12 +69,12 @@ func TestQueuedTilePiecesReturnWhenTheWriterStops(t *testing.T) {
 	for range 3 {
 		pb := tilePieces.get()
 		pb.b = append(pb.b, make([]byte, 16)...)
-		c.live <- outMsg{typ: wsBinary, data: pb.b, buf: pb}
+		c.tileQ <- outMsg{typ: wsBinary, data: pb.b, buf: pb}
 	}
 	pb := tilePieces.get()
 	c.bulk <- outMsg{typ: wsBinary, data: pb.b, buf: pb}
 	c.releaseQueued()
-	if n := len(c.live) + len(c.bulk); n != 0 {
+	if n := len(c.live) + len(c.tileQ) + len(c.bulk); n != 0 {
 		t.Fatalf("%d messages left queued", n)
 	}
 	if got := tilePiecesOut(); got != out0 {

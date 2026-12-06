@@ -780,7 +780,7 @@ func (c *v2Client) serveTile(ctx context.Context, me *tileRequest, job tileJob) 
 	err := h.streamTile(ctx, job, sealed, send)
 	if stalled {
 		// The query held an InfluxDB slot while the client read nothing; it was
-		// stopped so other requests can run. The error skips the full live queue.
+		// stopped so other requests can run. The error skips the full tile queue.
 		finish()
 		h.tileStalls.Add(1)
 		c.tileError(job.qid, "tile stopped: the client did not read it")
@@ -790,7 +790,7 @@ func (c *v2Client) serveTile(ctx context.Context, me *tileRequest, job tileJob) 
 		return
 	}
 	// The read failed, and some pieces may already be queued. The error goes through
-	// the live queue, behind them, so the client has read those pieces before it
+	// the tile queue, behind them, so the client has read those pieces before it
 	// reads the error and drops them.
 	finish()
 	_ = c.enqueueTile(ctx, outMsg{typ: wsText, data: tileErrorMessage(job.qid, err.Error())})
@@ -814,7 +814,7 @@ func (c *v2Client) sendCached(ctx context.Context, qid uint32, msgs [][]byte, be
 	}
 }
 
-// tileSendStall is how long a streaming tile waits for room in the client's live
+// tileSendStall is how long a streaming tile waits for room in the client's tile
 // queue. The query holds one of the few InfluxDB slots meanwhile, so a client that
 // stops reading must not keep it for the whole query timeout.
 var tileSendStall = 5 * time.Second
@@ -827,7 +827,7 @@ func (c *v2Client) enqueueTileWithin(ctx context.Context, m outMsg, wait time.Du
 	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
-	case c.live <- m:
+	case c.tileQ <- m:
 		return true, false
 	case <-ctx.Done():
 		return false, false
@@ -838,7 +838,7 @@ func (c *v2Client) enqueueTileWithin(ctx context.Context, m outMsg, wait time.Du
 	}
 }
 
-// enqueueTile queues one message on the live queue, waiting for room. It returns
+// enqueueTile queues one message on the tile queue, waiting for room. It returns
 // false, without queueing, once ctx ends or the client is done. A tile piece goes
 // this way so that a cancelled request sends nothing more once it has ended.
 func (c *v2Client) enqueueTile(ctx context.Context, m outMsg) bool {
@@ -846,7 +846,7 @@ func (c *v2Client) enqueueTile(ctx context.Context, m outMsg) bool {
 		return false
 	}
 	select {
-	case c.live <- m:
+	case c.tileQ <- m:
 		return true
 	case <-ctx.Done():
 		return false

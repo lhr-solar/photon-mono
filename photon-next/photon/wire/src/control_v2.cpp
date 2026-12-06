@@ -235,6 +235,7 @@ json::Object toJson(const Hello& m) {
     obj.emplace("protocol", json::Value(kProtocolVersion));
     obj.emplace("client", json::Value(m.client));
     obj.emplace("token", json::Value(m.token));
+    obj.emplace("acks", json::Value(m.acks));
     return obj;
 }
 
@@ -384,6 +385,19 @@ json::Object toJson(const Pong& m) {
     return obj;
 }
 
+json::Object toJson(const Ack& m) {
+    auto obj = head("ack");
+    obj.emplace("seq", json::Value(static_cast<std::int64_t>(m.seq)));
+    return obj;
+}
+
+json::Object toJson(const LiveRate& m) {
+    auto obj = head("live_rate");
+    obj.emplace("interval_ms", json::Value(m.intervalMs));
+    obj.emplace("paused", json::Value(m.paused));
+    return obj;
+}
+
 json::Object toJson(const ExportTicketRequest&) {
     return head("export_ticket_request");
 }
@@ -408,6 +422,7 @@ Hello readHello(const Fields& f) {
     Hello m;
     f.text("client", m.client);
     f.text("token", m.token);
+    f.flag("acks", m.acks);
     return m;
 }
 
@@ -546,6 +561,19 @@ Pong readPong(const Fields& f) {
     return m;
 }
 
+Ack readAck(const Fields& f) {
+    Ack m;
+    f.integer("seq", m.seq);
+    return m;
+}
+
+LiveRate readLiveRate(const Fields& f) {
+    LiveRate m;
+    f.integer("interval_ms", m.intervalMs);
+    f.flag("paused", m.paused);
+    return m;
+}
+
 ExportTicket readExportTicket(const Fields& f) {
     ExportTicket m;
     f.text("ticket", m.ticket);
@@ -651,6 +679,12 @@ std::optional<Message> parse(std::string_view text, std::string* error) {
     }
     if (type == "error") {
         return accept(readError(f), fieldError, error);
+    }
+    if (type == "ack") {
+        return accept(readAck(f), fieldError, error);
+    }
+    if (type == "live_rate") {
+        return accept(readLiveRate(f), fieldError, error);
     }
     return reject(error, "unknown control type");
 }

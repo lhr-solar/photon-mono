@@ -394,7 +394,9 @@ func TestLiveMuxedMessageGivesItsPage(t *testing.T) {
 	at := int64(ts) * 1_000_000
 	checkSample(t, recs[0], at, ix("Mux300", "Page"), 0)
 	checkSample(t, recs[1], at, ix("Mux300", "P0"), 11)
-	checkSample(t, recs[2], at, ix("Mux300", "Page"), 1)
+	// Both frames are in the same ms: the selector's second sample is 1 µs later,
+	// so the client keeps it (liveTimes).
+	checkSample(t, recs[2], at+liveTimeStep, ix("Mux300", "Page"), 1)
 	checkSample(t, recs[3], at, ix("Mux300", "P1"), 22)
 }
 

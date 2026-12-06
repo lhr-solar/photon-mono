@@ -1244,10 +1244,10 @@ func TestLiveRunMultiPieceTileIsCachedOnce(t *testing.T) {
 	}
 }
 
-// A streaming tile gives up when the client's live queue takes nothing for the
+// A streaming tile gives up when the client's tile queue takes nothing for the
 // stall limit, so a client that stops reading does not keep an InfluxDB slot.
 func TestTileSendGivesUpOnAStalledClient(t *testing.T) {
-	c := &v2Client{live: make(chan outMsg), done: make(chan struct{})} // nobody reads live
+	c := &v2Client{tileQ: make(chan outMsg), done: make(chan struct{})} // nobody reads tiles
 	start := time.Now()
 	ok, timedOut := c.enqueueTileWithin(context.Background(), outMsg{typ: wsBinary}, 50*time.Millisecond)
 	if ok || !timedOut {
@@ -1257,7 +1257,7 @@ func TestTileSendGivesUpOnAStalledClient(t *testing.T) {
 		t.Fatalf("gave up after %s", d)
 	}
 	// A reader that takes the message in time: queued, no timeout.
-	go func() { <-c.live }()
+	go func() { <-c.tileQ }()
 	if ok, timedOut := c.enqueueTileWithin(context.Background(), outMsg{typ: wsBinary}, time.Second); !ok || timedOut {
 		t.Fatalf("ok=%v timedOut=%v, want queued", ok, timedOut)
 	}

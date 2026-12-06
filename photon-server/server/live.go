@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"server/dbc"
 )
@@ -188,13 +189,56 @@ func (c *v2Client) pushLive(h *hub) {
 		cursor  uint64       // sequence of the next frame to read
 		last    int64        // car time of the last frame read, or the end of the last gap; 0 for none
 		samples []liveSample // what the frames read decode to; reused
+		out     []liveSample // what is sent of them after thinning; reused
+		paused  bool         // live data waits for the client's link
 	)
+	thin := newLiveThin()
+	times := liveTimes{} // each signal's last sample time, to keep them apart
+	defer c.liveThinNS.Store(0)
+	defer c.livePaused.Store(false)
+	// rate tells the client how its live data is thinned, when that changed.
+	rate := func() {
+		c.liveThinNS.Store(thin.interval.Nanoseconds())
+		c.livePaused.Store(paused)
+		c.enqueue(encodeV2(v2LiveRate{Type: "live_rate", IntervalMS: thin.interval.Milliseconds(), Paused: paused}))
+	}
+	// backedUp thins the live data of a client that acks while its link is backed
+	// up, and reports whether to stop sending because it is far behind
+	// (live_thin.go). A client that does not ack is never thinned or paused.
+	backedUp := func() bool {
+		now := time.Now()
+		d, ok := c.flow.delay(now)
+		if !ok {
+			return false
+		}
+		changed := thin.adjust(d, now)
+		if stop := d >= v2LivePause; stop != paused {
+			paused, changed = stop, true
+			if paused {
+				h.livePauses.Add(1)
+			}
+		}
+		if changed {
+			rate()
+		}
+		return paused
+	}
+	// flushThin sends what thinning holds. It returns false once the client is done.
+	flushThin := func() bool {
+		if !thin.holding() {
+			return true
+		}
+		out = thin.flush(out[:0])
+		return c.sendSamples(h, out)
+	}
 	// reload takes a new subscription. It starts the live window (-live-seconds)
 	// before the newest frame, which covers InfluxDB's write delay, rather than at
 	// the oldest frame: at a low frame rate the ring reaches back much further, and
 	// every subscribe would resend all of it. With no window set, the oldest frame.
 	reload := func() {
 		sub = c.sub.Load()
+		thin.reset() // held samples name signals by the old subscription's indexes
+		clear(times)
 		cursor = ring.oldest()
 		if h.liveWindow > 0 {
 			if _, head := ring.stats(); head > cursor {
@@ -219,10 +263,26 @@ func (c *v2Client) pushLive(h *hub) {
 			continue
 		}
 
+		if backedUp() {
+			// Wait for the link: an ack, a short while, a new subscription or the end.
+			select {
+			case <-c.flow.acks():
+			case <-time.After(v2LivePauseCheck):
+			case <-c.resub:
+				reload()
+			case <-c.done:
+				return
+			}
+			continue
+		}
+
 		frames, next, oldest, wait := ring.read(cursor, buf, sub.has)
 		if cursor < oldest {
 			// The frames from cursor on were overwritten before this client read
 			// them. Say so, and continue from the newest frame.
+			if !flushThin() {
+				return
+			}
 			_, head := ring.stats()
 			from := last
 			// Nothing sent yet: the cursor's frame is gone, so the gap starts at the
@@ -244,13 +304,18 @@ func (c *v2Client) pushLive(h *hub) {
 			for _, f := range frames {
 				samples = sub.decode(f, samples)
 			}
-			// Samples of a subscription that was replaced after these frames were read
-			// are not sent: its indexes no longer mean these signals. The loop reloads.
-			if c.sub.Load() == sub && !c.sendSamples(h, samples) {
-				return
-			}
 			last = frames[len(frames)-1].tNS
 			cursor = next
+			// Samples of a subscription that was replaced after these frames were read
+			// are not sent: its indexes no longer mean these signals. The loop reloads.
+			if c.sub.Load() != sub {
+				continue
+			}
+			times.separate(samples)
+			out = thin.apply(samples, out[:0], last)
+			if !c.sendSamples(h, out) {
+				return
+			}
 			continue
 		}
 
@@ -259,14 +324,58 @@ func (c *v2Client) pushLive(h *hub) {
 			continue // the scan stopped at liveScanMax before the head
 		}
 		// Nothing new: next is the head. Wait for an append, a new subscription or
-		// the end of the client.
+		// the end of the client. Samples thinning holds go out after one interval
+		// with no new frames, so a signal that stops still sends its last ones.
+		var flushAfter <-chan time.Time
+		if thin.holding() {
+			flushAfter = time.After(max(thin.interval, v2ThinMin))
+		}
 		select {
 		case <-wait:
+		case <-flushAfter:
+			if !flushThin() {
+				return
+			}
 		case <-c.resub:
 			reload()
 		case <-c.done:
 			return
 		}
+	}
+}
+
+// liveTimeStep is how far apart separate keeps samples of one signal that share a
+// time: the finest step a LiveSamples record carries (dt_us).
+const liveTimeStep = int64(time.Microsecond)
+
+// liveTime is one signal's last sample: its car time, and the time it was sent at.
+type liveTime struct{ raw, sent int64 }
+
+// liveTimes keeps each signal's sample times strictly increasing. The car stamps
+// frames in whole ms, and a message sent in bursts (the BPS's cell taps: several
+// per ms) gives one signal several samples at the same time. The client keeps one
+// sample per time for each signal (that is how it drops the frames a subscribe
+// sends again), so all but the first would be lost. InfluxDB rows are kept apart
+// the same way, by 1 ns (replayTimes).
+type liveTimes map[uint32]liveTime
+
+// separate moves, in place, each sample whose car time is the same as its signal's
+// last one, or inside the steps already taken past it, to one liveTimeStep after
+// the last time sent. A sample older than its signal's last one (sent again after
+// a reconnect) keeps its time: moving it forward would put it at the wrong time,
+// and the client drops it.
+func (lt liveTimes) separate(samples []liveSample) {
+	for i := range samples {
+		s := &samples[i]
+		raw := s.TNS
+		p, seen := lt[s.Signal]
+		if seen && raw < p.raw {
+			continue
+		}
+		if seen && raw <= p.sent {
+			s.TNS = p.sent + liveTimeStep
+		}
+		lt[s.Signal] = liveTime{raw: raw, sent: s.TNS}
 	}
 }
 
