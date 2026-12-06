@@ -33,8 +33,8 @@ const (
 	// tileRawRows caps the raw samples of one level 0 tile: 10 s at 20 kHz, far above
 	// any one signal's rate. A tile that reaches it is an error, not data.
 	tileRawRows = 200000
-	// v2MaxTileRequests is how many tile requests one client may have in flight.
-	v2MaxTileRequests = 32
+	// maxTileRequests is how many tile requests one client may have in flight.
+	maxTileRequests = 32
 )
 
 // tileSpanMS is how much time one tile of level covers, in ms.
@@ -74,16 +74,16 @@ type tileRequest struct {
 	cancel context.CancelFunc
 }
 
-// v2TileError answers a tile request that failed.
-type v2TileError struct {
+// wireTileError answers a tile request that failed.
+type wireTileError struct {
 	Type    string `json:"type"`
 	QID     uint32 `json:"qid"`
 	Message string `json:"message"`
 }
 
-// v2Run is one session in the runs list. Rev rises each time the run's history
+// wireRun is one session in the runs list. Rev rises each time the run's history
 // is rewritten by a backfill, so a client can tell its cached tiles are stale.
-type v2Run struct {
+type wireRun struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
 	Source  string `json:"source"`
@@ -100,10 +100,10 @@ type v2Run struct {
 	Coverage float64 `json:"coverage,omitempty"`
 }
 
-// v2RunsMsg is the reply to runs_list.
-type v2RunsMsg struct {
-	Type string  `json:"type"`
-	Runs []v2Run `json:"runs"`
+// runsMsg is the reply to runs_list.
+type runsMsg struct {
+	Type string    `json:"type"`
+	Runs []wireRun `json:"runs"`
 }
 
 // sessionQuery lists the sessions, newest first, with their revs.
@@ -116,7 +116,7 @@ const sessionQueryNoRev = `SELECT id, dbc_label, dbc_sha, start, "end" FROM sess
 // listRuns returns the reply to runs_list: every session InfluxDB has, newest
 // first. It is an error reply when the query fails.
 func (h *hub) listRuns(ctx context.Context) []byte {
-	runs := []v2Run{}
+	runs := []wireRun{}
 	if h.querier != nil {
 		rows, err := h.querier.query(ctx, sessionQuery, nil)
 		if errors.Is(err, errNoData) {
@@ -125,14 +125,14 @@ func (h *hub) listRuns(ctx context.Context) []byte {
 			rows, err = h.querier.query(ctx, sessionQueryNoRev, nil)
 		}
 		if err != nil && !errors.Is(err, errNoData) {
-			return encodeV2(v2Error{Type: "error", Code: "runs", Message: err.Error()})
+			return encodeJSON(wireError{Type: "error", Code: "runs", Message: err.Error()})
 		}
 		live := h.liveRun()
 		secs := h.coverage.get(h.querier)
 		for _, row := range rows {
 			r, err := sessionRun(row, live)
 			if err != nil {
-				return encodeV2(v2Error{Type: "error", Code: "runs", Message: err.Error()})
+				return encodeJSON(wireError{Type: "error", Code: "runs", Message: err.Error()})
 			}
 			if n, ok := secs[r.ID]; ok && !r.Live && r.EndMS >= r.StartMS {
 				r.Coverage = runCoverageShare(n, r.StartMS, r.EndMS)
@@ -140,7 +140,7 @@ func (h *hub) listRuns(ctx context.Context) []byte {
 			runs = append(runs, r)
 		}
 	}
-	return encodeV2(v2RunsMsg{Type: "runs", Runs: runs})
+	return encodeJSON(runsMsg{Type: "runs", Runs: runs})
 }
 
 // coverageQuery counts, per run, the seconds in which some message arrived: the
@@ -218,26 +218,26 @@ func runCoverageShare(n, startMS, endMS int64) float64 {
 
 // sessionRun reads one row of the session table. For now the label is the ID, and
 // the car is the only source.
-func sessionRun(row map[string]any, live string) (v2Run, error) {
-	var r v2Run
+func sessionRun(row map[string]any, live string) (wireRun, error) {
+	var r wireRun
 	var err error
 	if r.ID, err = rowString(row, "id"); err != nil {
-		return v2Run{}, err
+		return wireRun{}, err
 	}
 	if r.DBCSHA, err = rowString(row, "dbc_sha"); err != nil {
-		return v2Run{}, err
+		return wireRun{}, err
 	}
 	if r.StartMS, err = rowInt(row, "start"); err != nil {
-		return v2Run{}, err
+		return wireRun{}, err
 	}
 	if r.EndMS, err = rowInt(row, "end"); err != nil {
-		return v2Run{}, err
+		return wireRun{}, err
 	}
 	// A session written before rev existed has no rev, or a null one when other
 	// sessions have it. Such a run has rev 0.
 	if row["rev"] != nil {
 		if r.Rev, err = rowInt(row, "rev"); err != nil {
-			return v2Run{}, err
+			return wireRun{}, err
 		}
 	}
 	r.Label, r.Source, r.Live = r.ID, "car", r.ID == live
@@ -512,10 +512,10 @@ func (b *tileBuilder) end() error {
 func (b *tileBuilder) flush(last bool) error {
 	flags := byte(0)
 	if b.sealed {
-		flags |= v2TileSealed
+		flags |= tileSealed
 	}
 	if last {
-		flags |= v2TileLast
+		flags |= tileLast
 	}
 	n := len(b.cur.tMS)
 	pb := tilePieces.get()
@@ -606,7 +606,7 @@ func nsToMS(ns int64) float64 {
 
 // requestContext returns a context for one request, which ends when the client is
 // done. The caller calls cancel when the request finishes.
-func (c *v2Client) requestContext() (context.Context, context.CancelFunc) {
+func (c *wireClient) requestContext() (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		select {
@@ -620,7 +620,7 @@ func (c *v2Client) requestContext() (context.Context, context.CancelFunc) {
 
 // startRuns answers a runs_list in its own goroutine, so InfluxDB does not hold up
 // the reader.
-func (c *v2Client) startRuns() {
+func (c *wireClient) startRuns() {
 	ctx, cancel := c.requestContext()
 	go func() {
 		defer cancel()
@@ -633,7 +633,7 @@ func (c *v2Client) startRuns() {
 
 // startTile handles a tile_request. The request is checked here. A valid one is
 // answered in its own goroutine, so the reader does not wait for InfluxDB.
-func (c *v2Client) startTile(data []byte) {
+func (c *wireClient) startTile(data []byte) {
 	var req struct {
 		QID    uint32 `json:"qid"`
 		Run    string `json:"run"`
@@ -668,13 +668,13 @@ func (c *v2Client) startTile(data []byte) {
 
 // addTile records a request as in flight. It returns why the request is refused,
 // or "" when it is accepted.
-func (c *v2Client) addTile(qid uint32, me *tileRequest) string {
+func (c *wireClient) addTile(qid uint32, me *tileRequest) string {
 	c.tileMu.Lock()
 	defer c.tileMu.Unlock()
 	if _, busy := c.tiles[qid]; busy {
 		return fmt.Sprintf("qid %d is already in use", qid)
 	}
-	if len(c.tiles) >= v2MaxTileRequests {
+	if len(c.tiles) >= maxTileRequests {
 		return "too many tile requests"
 	}
 	c.tiles[qid] = me
@@ -682,7 +682,7 @@ func (c *v2Client) addTile(qid uint32, me *tileRequest) string {
 }
 
 // finishTile forgets a request once it is answered or cancelled.
-func (c *v2Client) finishTile(qid uint32, me *tileRequest) {
+func (c *wireClient) finishTile(qid uint32, me *tileRequest) {
 	c.tileMu.Lock()
 	defer c.tileMu.Unlock()
 	if c.tiles[qid] == me {
@@ -692,7 +692,7 @@ func (c *v2Client) finishTile(qid uint32, me *tileRequest) {
 
 // cancelTile handles a tile_cancel: the request with that qid is cancelled, and
 // sends nothing more. An unknown qid is ignored.
-func (c *v2Client) cancelTile(data []byte) {
+func (c *wireClient) cancelTile(data []byte) {
 	var req struct {
 		QID uint32 `json:"qid"`
 	}
@@ -711,20 +711,20 @@ func (c *v2Client) cancelTile(data []byte) {
 
 // tileError queues a tile_error for qid on the control queue. It is for a request
 // that has no pieces in flight.
-func (c *v2Client) tileError(qid uint32, msg string) {
+func (c *wireClient) tileError(qid uint32, msg string) {
 	c.enqueue(tileErrorMessage(qid, msg))
 }
 
 // tileErrorMessage returns the tile_error for qid.
 func tileErrorMessage(qid uint32, msg string) []byte {
-	return encodeV2(v2TileError{Type: "tile_error", QID: qid, Message: msg})
+	return encodeJSON(wireTileError{Type: "tile_error", QID: qid, Message: msg})
 }
 
 // serveTile answers one checked tile request, and sends nothing once ctx ends. The
 // tile is read from InfluxDB and sent piece by piece, as its rows arrive. A sealed
 // tile of the live run is kept in the hub's cache once it has been read whole; any
 // other tile is read from InfluxDB every time.
-func (c *v2Client) serveTile(ctx context.Context, me *tileRequest, job tileJob) {
+func (c *wireClient) serveTile(ctx context.Context, me *tileRequest, job tileJob) {
 	defer me.cancel()
 	h := c.hub
 	// A request leaves the in-flight table just before its last piece is queued, so
@@ -799,14 +799,14 @@ func (c *v2Client) serveTile(ctx context.Context, me *tileRequest, job tileJob) 
 // sendCached queues cached pieces with the request's qid in them. Each piece is
 // copied first, so the cached one is never changed. beforeLast runs just before the
 // last piece is queued.
-func (c *v2Client) sendCached(ctx context.Context, qid uint32, msgs [][]byte, beforeLast func()) {
+func (c *wireClient) sendCached(ctx context.Context, qid uint32, msgs [][]byte, beforeLast func()) {
 	for i, m := range msgs {
 		if i == len(msgs)-1 {
 			beforeLast()
 		}
 		pb := tilePieces.get()
 		pb.b = append(pb.b, m...)
-		binary.LittleEndian.PutUint32(pb.b[v2HeaderSize:], qid)
+		binary.LittleEndian.PutUint32(pb.b[wireHeaderSize:], qid)
 		if !c.enqueueTile(ctx, outMsg{typ: wsBinary, data: pb.b, buf: pb}) {
 			pb.release()
 			return
@@ -820,7 +820,7 @@ func (c *v2Client) sendCached(ctx context.Context, qid uint32, msgs [][]byte, be
 var tileSendStall = 5 * time.Second
 
 // enqueueTileWithin is enqueueTile that gives up after wait; timedOut reports that.
-func (c *v2Client) enqueueTileWithin(ctx context.Context, m outMsg, wait time.Duration) (ok, timedOut bool) {
+func (c *wireClient) enqueueTileWithin(ctx context.Context, m outMsg, wait time.Duration) (ok, timedOut bool) {
 	if ctx.Err() != nil {
 		return false, false
 	}
@@ -841,7 +841,7 @@ func (c *v2Client) enqueueTileWithin(ctx context.Context, m outMsg, wait time.Du
 // enqueueTile queues one message on the tile queue, waiting for room. It returns
 // false, without queueing, once ctx ends or the client is done. A tile piece goes
 // this way so that a cancelled request sends nothing more once it has ended.
-func (c *v2Client) enqueueTile(ctx context.Context, m outMsg) bool {
+func (c *wireClient) enqueueTile(ctx context.Context, m outMsg) bool {
 	if ctx.Err() != nil {
 		return false
 	}

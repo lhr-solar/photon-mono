@@ -95,7 +95,7 @@ func influxMetadata(w *dbWriter) InfluxMetadata {
 	}
 }
 
-// ClientsMetadata is what the protocol v2 listeners report.
+// ClientsMetadata is what the client listeners report.
 type ClientsMetadata struct {
 	LANListening    bool   `json:"lan_listening"`
 	CFListening     bool   `json:"cf_listening"`
@@ -123,7 +123,7 @@ type ClientsMetadata struct {
 	VideoSkips   uint64 `json:"video_skips"`   // live video skips: a client fell behind or took no piece for 2 s
 }
 
-// clientsMetadata reads the protocol v2 counts; h is nil when v2 is not running.
+// clientsMetadata reads the client counts; h is nil when the listeners are not running.
 func clientsMetadata(h *hub) ClientsMetadata {
 	if h == nil {
 		return ClientsMetadata{}

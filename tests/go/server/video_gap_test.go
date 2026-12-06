@@ -138,7 +138,7 @@ func TestVideoReplayReportsHoleAsGap(t *testing.T) {
 	h := newVideoHub(t, store)
 	conn, _ := helloVideo(t, h)
 	r := newGapReader(t, conn)
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 0})
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 0})
 	st := r.waitStatus(func(s gapStatusMsg) bool { return s.Gap != nil })
 	if st.Gap.Reason != "none" || st.Gap.FromMS != 1900 || st.Gap.ToMS != 12_000 {
 		t.Fatalf("gap %+v, want reason none from 1900 to 12000", *st.Gap)
@@ -169,10 +169,10 @@ func TestVideoSeekIntoHoleReportsGapThenNextKeyframe(t *testing.T) {
 	h := newVideoHub(t, store)
 	conn, _ := helloVideo(t, h)
 	r := newGapReader(t, conn)
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 0})
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 0})
 	r.nextFrame() // the first keyframe, so the replay is running
 
-	sendV2(t, conn, map[string]any{"type": "video_seek", "qid": 9, "t_ms": 6000})
+	sendJSON(t, conn, map[string]any{"type": "video_seek", "qid": 9, "t_ms": 6000})
 	st := r.waitStatus(func(s gapStatusMsg) bool { return s.QID != nil })
 	if *st.QID != 9 {
 		t.Fatalf("status echoes qid %d, want 9", *st.QID)
@@ -187,12 +187,12 @@ func TestVideoSeekIntoHoleReportsGapThenNextKeyframe(t *testing.T) {
 	for {
 		f := r.nextFrame()
 		if f.Flags&VideoFlagConfig != 0 && f.TMS == 12_000 {
-			checkFrame(t, "SPS after the hole", f, 12_000, VideoFlagConfig|v2VideoReplay, 0, sps)
+			checkFrame(t, "SPS after the hole", f, 12_000, VideoFlagConfig|wireVideoReplay, 0, sps)
 			break
 		}
 	}
-	checkFrame(t, "PPS after the hole", r.nextFrame(), 12_000, VideoFlagConfig|v2VideoReplay, 0, pps)
-	checkFrame(t, "keyframe after the hole", r.nextFrame(), 12_000, VideoFlagKeyframe|v2VideoReplay, uint32(idrSeq), idr)
+	checkFrame(t, "PPS after the hole", r.nextFrame(), 12_000, VideoFlagConfig|wireVideoReplay, 0, pps)
+	checkFrame(t, "keyframe after the hole", r.nextFrame(), 12_000, VideoFlagKeyframe|wireVideoReplay, uint32(idrSeq), idr)
 }
 
 // TestVideoReplayReportsArchivedSegment: a segment whose .h264 is not on disk is
@@ -237,15 +237,15 @@ func TestVideoReplayReportsArchivedSegment(t *testing.T) {
 	r := newGapReader(t, conn)
 	// From 58 s: the keyframe covering it is in the archived segment, and replay is
 	// paced from the time asked, so the keyframe at 61 s is due a second later.
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 58_000})
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 58_000})
 	st := r.waitStatus(func(s gapStatusMsg) bool { return s.Gap != nil })
 	if st.Gap.Reason != "archived" || st.Gap.FromMS != 1000 || st.Gap.ToMS != 3000 {
 		t.Fatalf("gap %+v, want reason archived over 1000 to 3000", *st.Gap)
 	}
-	checkFrame(t, "SPS after the archived segment", r.nextFrame(), 61_000, VideoFlagConfig|v2VideoReplay, 0, sps)
-	checkFrame(t, "PPS after the archived segment", r.nextFrame(), 61_000, VideoFlagConfig|v2VideoReplay, 0, pps)
+	checkFrame(t, "SPS after the archived segment", r.nextFrame(), 61_000, VideoFlagConfig|wireVideoReplay, 0, sps)
+	checkFrame(t, "PPS after the archived segment", r.nextFrame(), 61_000, VideoFlagConfig|wireVideoReplay, 0, pps)
 	checkFrame(t, "keyframe after the archived segment", r.nextFrame(), 61_000,
-		VideoFlagKeyframe|v2VideoReplay, uint32(idrSeq), idr)
+		VideoFlagKeyframe|wireVideoReplay, uint32(idrSeq), idr)
 }
 
 // TestVideoLiveStaleKeyframeWaitsForNew: a live subscriber is never started on a
@@ -264,7 +264,7 @@ func TestVideoLiveStaleKeyframeWaitsForNew(t *testing.T) {
 	h := newVideoHub(t, store)
 	conn, _ := helloVideo(t, h)
 	r := newGapReader(t, conn)
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "live"})
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "live"})
 	st := r.waitStatus(func(s gapStatusMsg) bool { return s.Gap != nil })
 	if st.Gap.Reason != "stale" || st.Gap.ToMS != 0 || st.Gap.FromMS != old+33 {
 		t.Fatalf("gap %+v, want reason stale from %d to 0", *st.Gap, old+33)

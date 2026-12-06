@@ -143,7 +143,7 @@ func TestHistoryFromRealInfluxDB(t *testing.T) {
 	conn := tileConn(t, h)
 
 	var qid uint32
-	fetch := func(signal int64, level int, index int64) v2Tile {
+	fetch := func(signal int64, level int, index int64) wireTile {
 		qid++
 		requestTile(t, conn, qid, sid, signal, level, index)
 		return joinTile(t, readTile(t, conn, qid))
@@ -156,7 +156,7 @@ func TestHistoryFromRealInfluxDB(t *testing.T) {
 
 	// The run, from the session row.
 	var runs runsReply
-	sendV2(t, conn, map[string]any{"type": "runs_list"})
+	sendJSON(t, conn, map[string]any{"type": "runs_list"})
 	readInto(t, conn, &runs)
 	found := false
 	for _, r := range runs.Runs {
@@ -173,7 +173,7 @@ func TestHistoryFromRealInfluxDB(t *testing.T) {
 	}
 
 	// Level 0: every raw sample, at its own time.
-	checkRaw := func(name string, tile v2Tile, signal int64, want []float64) {
+	checkRaw := func(name string, tile wireTile, signal int64, want []float64) {
 		t.Helper()
 		if tile.N != 50 || !tile.Sealed || tile.Signal != uint32(signal) {
 			t.Fatalf("%s: tile holds %d samples, sealed %v, signal %d; want 50 sealed", name, tile.N, tile.Sealed, tile.Signal)

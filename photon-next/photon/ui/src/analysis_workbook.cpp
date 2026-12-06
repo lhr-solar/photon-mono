@@ -716,7 +716,7 @@ void upsertOverlayBinding(AnalysisWorkbook& doc, const AnalysisRunBinding& bind)
     doc.runBindings.push_back(std::move(row));
 }
 
-AnalysisRunBinding bindingFromRun(const ctrl2::Run& row) {
+AnalysisRunBinding bindingFromRun(const ctrl::Run& row) {
     AnalysisRunBinding bind;
     bind.sessionId = row.id;
     bind.dbcHash = row.dbcSha;
@@ -727,7 +727,7 @@ AnalysisRunBinding bindingFromRun(const ctrl2::Run& row) {
     return bind;
 }
 
-bool runMatchesBinding(const ctrl2::Run& row, const AnalysisRunBinding& bind) {
+bool runMatchesBinding(const ctrl::Run& row, const AnalysisRunBinding& bind) {
     if (row.id != bind.sessionId) {
         return false;
     }

@@ -1,7 +1,7 @@
 // Opt-in benchmarks of the production live telemetry path; see telemetry_bench.md.
-#include "photon/protocol_v2.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/arena.hpp"
-#include "photon_ui/live_v2.hpp"
+#include "photon_ui/live.hpp"
 
 #include <algorithm>
 #include <array>
@@ -110,7 +110,7 @@ void operator delete[](void* p, std::size_t, std::align_val_t) noexcept {
 }
 
 namespace {
-namespace proto2 = photon::proto2;
+namespace proto = photon::proto;
 using photon::ui::ClientArena;
 using photon::ui::liveBlocks;
 using photon::ui::TelemetryBlock;
@@ -169,7 +169,7 @@ double sampleValue(std::uint32_t signal, std::uint32_t sample, std::size_t batch
 
 struct Fixture {
     Workload workload;
-    std::vector<proto2::LiveSamples> messages;
+    std::vector<proto::LiveSamples> messages;
     std::vector<std::vector<std::uint8_t>> frames;
     std::vector<std::vector<TelemetryBlock>> blocks;
 
@@ -178,7 +178,7 @@ struct Fixture {
         frames.reserve(iterations);
         blocks.reserve(iterations);
         for (std::size_t batch = 0; batch < iterations; ++batch) {
-            proto2::LiveSamples message;
+            proto::LiveSamples message;
             message.baseNs = kBaseNS + static_cast<std::int64_t>(batch * w.samplesPerSignal) * 1'000'000;
             message.records.reserve(w.signals * w.samplesPerSignal);
             // Interleave signals, as frames containing multiple signals do.
@@ -189,7 +189,7 @@ struct Fixture {
                         {sample * 1000, signalIndex(w, signal), sampleValue(signal, sample, batch)});
                 }
             }
-            frames.push_back(proto2::encodeLiveSamples(message));
+            frames.push_back(proto::encodeLiveSamples(message));
             blocks.push_back(liveBlocks(message, w.catalogSignals));
             messages.push_back(std::move(message));
         }
@@ -279,7 +279,7 @@ Trial runTrial(const Fixture& fixture, Stage stage, bool countAllocations) {
         for (std::size_t i = 0; i < fixture.messages.size(); ++i) {
             switch (stage) {
                 case Stage::Decode: {
-                    const auto decoded = proto2::decodeLiveSamples(fixture.frames[i]);
+                    const auto decoded = proto::decodeLiveSamples(fixture.frames[i]);
                     require(decoded.has_value(), "decoder rejected fixture");
                     consumed += decoded->records.back().value;
                     break;
@@ -294,7 +294,7 @@ Trial runTrial(const Fixture& fixture, Stage stage, bool countAllocations) {
                     arena->ingestTelemetry(fixture.blocks[i]);
                     break;
                 case Stage::Pipeline: {
-                    const auto decoded = proto2::decodeLiveSamples(fixture.frames[i]);
+                    const auto decoded = proto::decodeLiveSamples(fixture.frames[i]);
                     require(decoded.has_value(), "decoder rejected fixture");
                     const auto blocks = liveBlocks(*decoded, fixture.workload.catalogSignals);
                     arena->ingestTelemetry(blocks);
@@ -386,7 +386,7 @@ int run(int argc, char** argv) {
         ++matched;
         const Fixture fixture(workload, iterations);
         for (const auto i : {std::size_t{0}, iterations - 1}) {
-            const auto decoded = proto2::decodeLiveSamples(fixture.frames[i]);
+            const auto decoded = proto::decodeLiveSamples(fixture.frames[i]);
             require(decoded.has_value(), "invalid encoded fixture");
             checkBlocks(fixture, i, liveBlocks(*decoded, workload.catalogSignals));
         }

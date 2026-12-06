@@ -1,7 +1,7 @@
-#include "photon/control_v2.hpp"
-#include "photon/protocol_v2.hpp"
+#include "photon/control.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/catalog.hpp"
-#include "photon_ui/live_v2.hpp"
+#include "photon_ui/live.hpp"
 #include "photon_ui/mux.hpp"
 #include "test_harness.hpp"
 
@@ -12,8 +12,8 @@
 
 namespace {
 
-photon::ctrl2::Catalog sampleCatalog() {
-    using namespace photon::ctrl2;
+photon::ctrl::Catalog sampleCatalog() {
+    using namespace photon::ctrl;
     Catalog cat;
     cat.sha = "abc123";
     cat.buses = {"CarCAN", "DAqCAN"};
@@ -36,7 +36,7 @@ photon::ctrl2::Catalog sampleCatalog() {
 
 }  // namespace
 
-void runLiveV2Tests() {
+void runLiveTests() {
     using namespace photon;
     using namespace photon::ui;
 
@@ -97,7 +97,7 @@ void runLiveV2Tests() {
 
     {
         // Decoding off: an empty catalog has no signals and no ids to subscribe.
-        ctrl2::Catalog empty;
+        ctrl::Catalog empty;
         const auto table = buildCatalogTable(empty);
         CHECK(table.signals.empty());
         CHECK(table.serverCount == 0);
@@ -112,7 +112,7 @@ void runLiveV2Tests() {
         next.sha = "def456";
         // Insert a signal at the front: every index moves by one.
         next.messages[0].signals.insert(next.messages[0].signals.begin(),
-                                        ctrl2::CatalogSignal{0, "Added", "", 0.0, 1.0, false, -1, 0.0});
+                                        ctrl::CatalogSignal{0, "Added", "", 0.0, 1.0, false, -1, 0.0});
         for (std::uint32_t i = 0; i < next.messages[0].signals.size(); ++i) {
             next.messages[0].signals[i].index = i;
         }
@@ -128,7 +128,7 @@ void runLiveV2Tests() {
 
     {
         // Records are grouped by signal in record order; times are base + dt.
-        proto2::LiveSamples live;
+        proto::LiveSamples live;
         live.baseNs = 1'800'000'000'000'000'000;  // Unix ns
         live.records.push_back({0, 0, 1.5});      // signal 0 -> id 1
         live.records.push_back({0, 1, -2.0});     // signal 1 -> id 2
@@ -149,7 +149,7 @@ void runLiveV2Tests() {
 
     {
         // Records for an index past the catalog, and NaN or infinite values, are dropped.
-        proto2::LiveSamples live;
+        proto::LiveSamples live;
         live.baseNs = 1'000'000'000;
         live.records.push_back({0, 0, std::numeric_limits<double>::quiet_NaN()});
         live.records.push_back({0, 0, std::numeric_limits<double>::infinity()});
@@ -160,7 +160,7 @@ void runLiveV2Tests() {
         CHECK(blocks[0].signalId == 4);
         CHECK(blocks[0].values.size() == 1);
         CHECK(near(blocks[0].values[0], 4.0));
-        CHECK(liveBlocks(proto2::LiveSamples{}, 4).empty());
+        CHECK(liveBlocks(proto::LiveSamples{}, 4).empty());
     }
 
     {
@@ -178,14 +178,14 @@ void runLiveV2Tests() {
     {
         // Records of one CAN frame share a time. Through the wire and the blocks,
         // the mux cell pairing still fills all 32 taps.
-        proto2::LiveSamples live;
+        proto::LiveSamples live;
         live.baseNs = 5'000'000'000'000;  // 5000 s, a whole number of ms
         for (std::uint32_t tap = 0; tap < 32; ++tap) {
             live.records.push_back({0, 2, static_cast<double>(tap)});                // tap index
             live.records.push_back({0, 3, 3.200 + 0.010 * static_cast<double>(tap)});  // tap voltage
         }
-        const auto frame = proto2::encodeLiveSamples(live, 7);
-        const auto decoded = proto2::decodeLiveSamples(frame);
+        const auto frame = proto::encodeLiveSamples(live, 7);
+        const auto decoded = proto::decodeLiveSamples(frame);
         CHECK(decoded.has_value());
         if (!decoded) {
             return;

@@ -66,7 +66,7 @@ set(PHOTON_UI_SOURCES
     src/connection.cpp
     src/app.cpp
     src/arena.cpp
-    src/live_v2.cpp
+    src/live.cpp
     src/page_url.cpp
     src/client.cpp
     src/signal_map.cpp
@@ -83,7 +83,7 @@ set(PHOTON_UI_SOURCES
     src/log_drawer.cpp
     src/video_decoder.cpp
     src/video_hud.cpp
-    src/video_v2.cpp
+    src/video_stream.cpp
     src/widgets.cpp
     src/gl3d/renderer.cpp
     src/gl3d/model.cpp

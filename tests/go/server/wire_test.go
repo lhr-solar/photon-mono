@@ -20,10 +20,10 @@ func TestV2LiveSamplesRoundTrip(t *testing.T) {
 	}
 	b := encodeLiveSamples(base, recs)
 
-	if b[0] != 'P' || b[1] != '2' || b[2] != 2 || b[3] != v2MsgLiveSamples {
+	if b[0] != 'P' || b[1] != '2' || b[2] != 2 || b[3] != msgLiveSamples {
 		t.Fatalf("header bytes %x, want \"P2\", version 2, type 0x20", b[:4])
 	}
-	h, err := decodeV2Header(b)
+	h, err := decodeHeader(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestV2LiveSamplesRoundTrip(t *testing.T) {
 	}
 }
 
-// A message holds at most v2LiveSamplesMax records. It also ends before a record
+// A message holds at most liveSamplesMax records. It also ends before a record
 // earlier than its first, and before one more than 2^32 µs after it: dt_us cannot
 // say either.
 func TestV2LiveSamplesSplits(t *testing.T) {
@@ -70,14 +70,14 @@ func TestV2LiveSamplesSplits(t *testing.T) {
 		return out
 	}
 
-	many := make([]liveSample, v2LiveSamplesMax+5)
+	many := make([]liveSample, liveSamplesMax+5)
 	for i := range many {
 		many[i] = liveSample{TNS: base + int64(i)*1000, Signal: 1, Value: float64(i)}
 	}
-	if got := sizes(many); !slices.Equal(got, []int{v2LiveSamplesMax, 5}) {
+	if got := sizes(many); !slices.Equal(got, []int{liveSamplesMax, 5}) {
 		t.Fatalf("%d records split into %v, want 4096 and 5", len(many), got)
 	}
-	if n := len(encodeLiveSamples(base, many[:v2LiveSamplesMax])); n != v2HeaderSize+12+16*v2LiveSamplesMax {
+	if n := len(encodeLiveSamples(base, many[:liveSamplesMax])); n != wireHeaderSize+12+16*liveSamplesMax {
 		t.Fatalf("a full message is %d bytes, want 65560", n)
 	}
 
@@ -108,11 +108,11 @@ func TestV2LiveSamplesSplits(t *testing.T) {
 
 func TestV2GapRoundTrip(t *testing.T) {
 	b := encodeGap(1_700_000_000_000_000_000, 1_700_000_000_500_000_000)
-	h, err := decodeV2Header(b)
+	h, err := decodeHeader(b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h.Type != v2MsgGap || h.Len != 16 || len(b) != 28 {
+	if h.Type != msgGap || h.Len != 16 || len(b) != 28 {
 		t.Fatalf("gap header %+v, length %d; want type 0x21, 16 payload bytes", h, len(b))
 	}
 	from, to, err := decodeGap(b)
@@ -127,12 +127,12 @@ func TestV2GapRoundTrip(t *testing.T) {
 // A message that is cut short, or has the wrong magic or type, is refused.
 func TestV2BinaryRejectsMalformed(t *testing.T) {
 	gap := encodeGap(1, 2)
-	if _, err := decodeV2Header(gap[:20]); err == nil {
+	if _, err := decodeHeader(gap[:20]); err == nil {
 		t.Fatal("a truncated header was accepted")
 	}
 	bad := append([]byte(nil), gap...)
 	bad[0] = 0
-	if _, err := decodeV2Header(bad); err == nil {
+	if _, err := decodeHeader(bad); err == nil {
 		t.Fatal("a bad magic was accepted")
 	}
 	if _, _, err := decodeGap(gap[:27]); err == nil {

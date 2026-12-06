@@ -1,4 +1,4 @@
-#include "photon_ui/video_v2.hpp"
+#include "photon_ui/video_stream.hpp"
 
 #include "photon_ui/clock_format.hpp"
 
@@ -10,7 +10,7 @@ namespace photon::ui {
 namespace {
 
 // First and last bits of a VideoChunk, cleared from the flags a frame keeps.
-constexpr std::uint8_t kFirstAndLast = proto2::kVideoFirst | proto2::kVideoLast;
+constexpr std::uint8_t kFirstAndLast = proto::kVideoFirst | proto::kVideoLast;
 
 std::string clockOf(std::uint64_t ms) {
     char buf[48];
@@ -67,9 +67,9 @@ void VideoAssembler::abandon(std::size_t index) {
     ++dropped_;
 }
 
-std::optional<AssembledFrame> VideoAssembler::push(const proto2::VideoChunk& chunk) {
-    const bool first = (chunk.flags & proto2::kVideoFirst) != 0;
-    const bool last = (chunk.flags & proto2::kVideoLast) != 0;
+std::optional<AssembledFrame> VideoAssembler::push(const proto::VideoChunk& chunk) {
+    const bool first = (chunk.flags & proto::kVideoFirst) != 0;
+    const bool last = (chunk.flags & proto::kVideoLast) != 0;
     const std::optional<std::size_t> held = indexOf(chunk.stream);
 
     if (first) {
@@ -84,7 +84,7 @@ std::optional<AssembledFrame> VideoAssembler::push(const proto2::VideoChunk& chu
         return std::nullopt;
     }
 
-    if (!last && chunk.payload.size() != proto2::kVideoChunkMax) {
+    if (!last && chunk.payload.size() != proto::kVideoChunkMax) {
         // Only the last piece may be short, so bytes went missing from this frame.
         if (!first) {
             abandon(*held);
@@ -117,10 +117,10 @@ void VideoAssembler::reset() {
 
 std::uint8_t decoderFlags(std::uint8_t chunkFlags) {
     std::uint8_t out = 0;
-    if ((chunkFlags & proto2::kVideoKeyframe) != 0) {
+    if ((chunkFlags & proto::kVideoKeyframe) != 0) {
         out |= kVideoFlagKeyframe;
     }
-    if ((chunkFlags & proto2::kVideoConfig) != 0) {
+    if ((chunkFlags & proto::kVideoConfig) != 0) {
         out |= kVideoFlagConfig;
     }
     return out;
@@ -133,7 +133,7 @@ std::uint32_t nextVideoQid(std::uint32_t qid) {
     return qid + 1;
 }
 
-std::string videoGapText(const ctrl2::VideoGap& gap) {
+std::string videoGapText(const ctrl::VideoGap& gap) {
     const auto from = static_cast<std::uint64_t>(gap.fromMs < 0 ? 0 : gap.fromMs);
     const auto to = static_cast<std::uint64_t>(gap.toMs < 0 ? 0 : gap.toMs);
     if (gap.reason == "archived") {
@@ -218,7 +218,7 @@ VideoCommand decideVideo(const VideoInputs& in, VideoSession& s, double nowMs) {
     return VideoCommand{};
 }
 
-bool noteVideoStatus(VideoSession& s, const ctrl2::VideoStatus& status) {
+bool noteVideoStatus(VideoSession& s, const ctrl::VideoStatus& status) {
     if (!s.awaiting || status.mode != videoStreamName(s.awaitingStream)) {
         return false;
     }

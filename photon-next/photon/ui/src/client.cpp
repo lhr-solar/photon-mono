@@ -1,10 +1,10 @@
 #include "photon_ui/client.hpp"
 
-#include "photon/protocol_v2.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/analysis_runtime.hpp"
 #include "photon_ui/page_url.hpp"
 #include "photon_ui/platform.hpp"
-#include "photon_ui/video_v2.hpp"
+#include "photon_ui/video_stream.hpp"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
@@ -224,7 +224,7 @@ void Client::tick(double nowMs) {
             }
         }
         for (const std::uint32_t qid : stalled) {
-            send(ctrl2::TileCancel{qid});
+            send(ctrl::TileCancel{qid});
             handleTileError(qid, "no answer in time");
         }
         pumpTiles();
@@ -387,10 +387,10 @@ void Client::handleOpen() {
     acksOffered_ = false;
     haveSeq_ = false;
     ackedAny_ = false;
-    arena_.server.liveRate = ctrl2::LiveRate{};
+    arena_.server.liveRate = ctrl::LiveRate{};
     arena_.server.rttMs = -1.0;
     // acks: this client sends Ack messages once hello_ack offers them (flow control).
-    send(ctrl2::Hello{"photon-ui", token_, true});
+    send(ctrl::Hello{"photon-ui", token_, true});
 }
 
 void Client::dropTiles() {
@@ -444,7 +444,7 @@ void Client::scheduleReconnect(double nowMs) {
     arena_.pushLog(buf);
 }
 
-bool Client::send(const ctrl2::Message& msg) {
+bool Client::send(const ctrl::Message& msg) {
 #ifdef __EMSCRIPTEN__
     if (socket_ <= 0) {
         return false;
@@ -457,7 +457,7 @@ bool Client::send(const ctrl2::Message& msg) {
     if (state_ != State::Connected && state_ != State::HelloOk) {
         return false;
     }
-    const std::string json = ctrl2::serialize(msg);
+    const std::string json = ctrl::serialize(msg);
 #ifdef __EMSCRIPTEN__
     return emscripten_websocket_send_utf8_text(socket_, json.c_str()) >= 0;
 #else
@@ -468,7 +468,7 @@ bool Client::send(const ctrl2::Message& msg) {
 
 void Client::sendPing(double nowMs) {
     (void)nowMs;
-    send(ctrl2::Ping{wallNs() / 1000000});
+    send(ctrl::Ping{wallNs() / 1000000});
 }
 
 // sendAck tells the server the last binary message this client handled, about every
@@ -478,13 +478,13 @@ void Client::sendAck(double nowMs) {
     if (!acksOffered_ || !haveSeq_ || (ackedAny_ && lastSeq_ == ackedSeq_) || nowMs - lastAckMs_ < kAckMs) {
         return;
     }
-    send(ctrl2::Ack{lastSeq_});
+    send(ctrl::Ack{lastSeq_});
     ackedSeq_ = lastSeq_;
     ackedAny_ = true;
     lastAckMs_ = nowMs;
 }
 
-void Client::applyLiveRate(const ctrl2::LiveRate& rate) {
+void Client::applyLiveRate(const ctrl::LiveRate& rate) {
     const auto& was = arena_.server.liveRate;
     if (rate.paused != was.paused || rate.intervalMs != was.intervalMs) {
         if (rate.paused) {
@@ -521,21 +521,21 @@ std::string httpBase(const std::string& wsUrl) {
 
 void Client::handleText(std::string_view text) {
     std::string error;
-    auto parsed = ctrl2::parse(text, &error);
+    auto parsed = ctrl::parse(text, &error);
     if (!parsed) {
         arena_.pushLog(error.empty() ? "invalid control JSON" : error, true);
         return;
     }
-    const ctrl2::Message& msg = *parsed;
-    if (const auto* ack = std::get_if<ctrl2::HelloAck>(&msg)) {
+    const ctrl::Message& msg = *parsed;
+    if (const auto* ack = std::get_if<ctrl::HelloAck>(&msg)) {
         applyHelloAck(*ack);
-    } else if (const auto* catalog = std::get_if<ctrl2::Catalog>(&msg)) {
+    } else if (const auto* catalog = std::get_if<ctrl::Catalog>(&msg)) {
         applyCatalog(*catalog);
-    } else if (const auto* runs = std::get_if<ctrl2::Runs>(&msg)) {
+    } else if (const auto* runs = std::get_if<ctrl::Runs>(&msg)) {
         applyRuns(runs->runs);
-    } else if (const auto* ping = std::get_if<ctrl2::Ping>(&msg)) {
-        send(ctrl2::Pong{ping->tMs});
-    } else if (const auto* err = std::get_if<ctrl2::Error>(&msg)) {
+    } else if (const auto* ping = std::get_if<ctrl::Ping>(&msg)) {
+        send(ctrl::Pong{ping->tMs});
+    } else if (const auto* err = std::get_if<ctrl::Error>(&msg)) {
         arena_.pushLog(err->code + ": " + err->message, true);
         if (err->code == "history_off") {
             pendingExport_.clear();
@@ -543,16 +543,16 @@ void Client::handleText(std::string_view text) {
         if (err->code == "video" || err->code.starts_with("bad_video")) {
             noteVideoError(videoSession_, nowMs_);
         }
-    } else if (const auto* tileErr = std::get_if<ctrl2::TileError>(&msg)) {
+    } else if (const auto* tileErr = std::get_if<ctrl::TileError>(&msg)) {
         handleTileError(tileErr->qid, tileErr->message);
-    } else if (const auto* status = std::get_if<ctrl2::VideoStatus>(&msg)) {
+    } else if (const auto* status = std::get_if<ctrl::VideoStatus>(&msg)) {
         applyVideoStatus(*status);
-    } else if (const auto* pong = std::get_if<ctrl2::Pong>(&msg)) {
+    } else if (const auto* pong = std::get_if<ctrl::Pong>(&msg)) {
         // The ping went out at pong->tMs on this machine's clock.
         arena_.server.rttMs = std::max(0.0, static_cast<double>(wallNs() / 1000000 - pong->tMs));
-    } else if (const auto* rate = std::get_if<ctrl2::LiveRate>(&msg)) {
+    } else if (const auto* rate = std::get_if<ctrl::LiveRate>(&msg)) {
         applyLiveRate(*rate);
-    } else if (const auto* ticket = std::get_if<ctrl2::ExportTicket>(&msg)) {
+    } else if (const auto* ticket = std::get_if<ctrl::ExportTicket>(&msg)) {
         if (!pendingExport_.empty() && !ticket->ticket.empty()) {
             readyExport_ = httpBase(url_) + "/export.csv?" + pendingExport_ + "&ticket=" + ticket->ticket;
             pendingExport_.clear();
@@ -560,7 +560,7 @@ void Client::handleText(std::string_view text) {
     }
 }
 
-void Client::applyVideoStatus(const ctrl2::VideoStatus& status) {
+void Client::applyVideoStatus(const ctrl::VideoStatus& status) {
     // The status and the pieces travel on different queues at the server, so pieces of the
     // new stream can come before its status. handleVideoChunk takes them by their replay bit.
     noteVideoStatus(videoSession_, status);
@@ -590,16 +590,16 @@ void Client::pumpVideo(double nowMs) {
         case VideoOp::None:
             return;
         case VideoOp::SubscribeLive:
-            send(ctrl2::VideoSubscribe{"live", 0});
+            send(ctrl::VideoSubscribe{"live", 0});
             break;
         case VideoOp::SubscribeReplay:
-            send(ctrl2::VideoSubscribe{"replay", static_cast<std::int64_t>(cmd.fromMs)});
+            send(ctrl::VideoSubscribe{"replay", static_cast<std::int64_t>(cmd.fromMs)});
             break;
         case VideoOp::Seek:
-            send(ctrl2::VideoSeek{cmd.qid, static_cast<std::int64_t>(cmd.fromMs)});
+            send(ctrl::VideoSeek{cmd.qid, static_cast<std::int64_t>(cmd.fromMs)});
             break;
         case VideoOp::Off:
-            send(ctrl2::VideoSubscribe{"off", 0});
+            send(ctrl::VideoSubscribe{"off", 0});
             break;
     }
     if (cmd.op != VideoOp::Off) {
@@ -614,7 +614,7 @@ void Client::handleVideoChunk(std::span<const std::uint8_t> bytes) {
     if (videoSession_.stream == VideoStream::Off) {
         return;
     }
-    const auto chunk = proto2::decodeVideoChunk(bytes);
+    const auto chunk = proto::decodeVideoChunk(bytes);
     if (!chunk) {
         arena_.pushLog("bad VideoChunk", true);
         return;
@@ -631,7 +631,7 @@ void Client::handleVideoChunk(std::span<const std::uint8_t> bytes) {
     arena_.video.dropped = videoAssembler_.dropped();
 }
 
-void Client::applyHelloAck(const ctrl2::HelloAck& ack) {
+void Client::applyHelloAck(const ctrl::HelloAck& ack) {
     const bool first = state_ != State::HelloOk;
     state_ = State::HelloOk;
     backoffIndex_ = 0;
@@ -661,7 +661,7 @@ void Client::applyHelloAck(const ctrl2::HelloAck& ack) {
     pumpTiles();
 }
 
-void Client::applyRuns(std::vector<ctrl2::Run> runs) {
+void Client::applyRuns(std::vector<ctrl::Run> runs) {
     arena_.runs = std::move(runs);
     // The live run is the one the server flags live; hello_ack names it too.
     for (const auto& run : arena_.runs) {
@@ -679,7 +679,7 @@ void Client::applyRuns(std::vector<ctrl2::Run> runs) {
     arena_.pushLog("runs " + std::to_string(arena_.runs.size()));
 }
 
-void Client::applyCatalog(const ctrl2::Catalog& catalog) {
+void Client::applyCatalog(const ctrl::Catalog& catalog) {
     const CatalogChange change = arena_.applyCatalog(catalog);
     catalogSeen_ = true;
     serverSignalCount_ = change.serverCount;
@@ -711,7 +711,7 @@ void Client::applyCatalog(const ctrl2::Catalog& catalog) {
 }
 
 void Client::applyLiveSamples(std::span<const std::uint8_t> bytes) {
-    const auto live = proto2::decodeLiveSamples(bytes);
+    const auto live = proto::decodeLiveSamples(bytes);
     if (!live) {
         arena_.pushLog("bad LiveSamples", true);
         return;
@@ -732,11 +732,11 @@ void Client::flushSubscribe() {
         return;
     }
     sentSubscribed_ = indexes;
-    send(ctrl2::Subscribe{std::move(indexes)});
+    send(ctrl::Subscribe{std::move(indexes)});
 }
 
 void Client::handleBinary(std::span<const std::uint8_t> bytes) {
-    const auto frame = proto2::decodeFrame(bytes);
+    const auto frame = proto::decodeFrame(bytes);
     if (!frame) {
         arena_.pushLog("bad binary frame", true);
         return;
@@ -745,11 +745,11 @@ void Client::handleBinary(std::span<const std::uint8_t> bytes) {
     lastSeq_ = frame->header.seq;
     haveSeq_ = true;
     switch (frame->header.type) {
-        case static_cast<std::uint8_t>(proto2::MsgType::LiveSamples):
+        case static_cast<std::uint8_t>(proto::MsgType::LiveSamples):
             applyLiveSamples(bytes);
             break;
-        case static_cast<std::uint8_t>(proto2::MsgType::Gap): {
-            const auto gap = proto2::decodeGap(bytes);
+        case static_cast<std::uint8_t>(proto::MsgType::Gap): {
+            const auto gap = proto::decodeGap(bytes);
             if (!gap) {
                 arena_.pushLog("bad Gap", true);
                 return;
@@ -762,8 +762,8 @@ void Client::handleBinary(std::span<const std::uint8_t> bytes) {
             }
             break;
         }
-        case static_cast<std::uint8_t>(proto2::MsgType::Tile): {
-            const auto piece = proto2::decodeTile(bytes);
+        case static_cast<std::uint8_t>(proto::MsgType::Tile): {
+            const auto piece = proto::decodeTile(bytes);
             if (!piece) {
                 arena_.pushLog("bad Tile piece", true);
                 return;
@@ -771,7 +771,7 @@ void Client::handleBinary(std::span<const std::uint8_t> bytes) {
             routeTilePiece(*piece);
             break;
         }
-        case static_cast<std::uint8_t>(proto2::MsgType::VideoChunk):
+        case static_cast<std::uint8_t>(proto::MsgType::VideoChunk):
             handleVideoChunk(bytes);
             break;
         default:
@@ -830,7 +830,7 @@ void Client::commitInterest() {
 }
 
 void Client::requestRuns() {
-    send(ctrl2::RunsList{});
+    send(ctrl::RunsList{});
 }
 
 void Client::requestExport(std::string query) {
@@ -840,7 +840,7 @@ void Client::requestExport(std::string query) {
     }
     pendingExport_ = std::move(query);
     readyExport_.clear();
-    send(ctrl2::ExportTicketRequest{});
+    send(ctrl::ExportTicketRequest{});
 }
 
 std::string Client::takeExportUrl() {
@@ -861,7 +861,7 @@ void Client::cancelTile(std::uint32_t queryId) {
         return;
     }
     if (queue_.isInflight(queryId)) {
-        send(ctrl2::TileCancel{queryId});
+        send(ctrl::TileCancel{queryId});
         finishTile(queryId);
     }
 }
@@ -873,7 +873,7 @@ void Client::pumpTiles() {
     for (const auto& r : queue_.take()) {
         tileSentMs_[r.qid] = nowMs_;
         // The wire signal is the catalog index: the client id minus one.
-        send(ctrl2::TileRequest{r.qid, r.run, r.signal - 1, r.level, r.index});
+        send(ctrl::TileRequest{r.qid, r.run, r.signal - 1, r.level, r.index});
     }
 }
 
@@ -889,13 +889,13 @@ TileCache* Client::cacheFor(std::uint32_t qid) {
     return &arena_.tiles();
 }
 
-void Client::routeTilePiece(const proto2::TilePiece& piece) {
+void Client::routeTilePiece(const proto::TilePiece& piece) {
     const std::uint32_t qid = piece.qid;
     if (!queue_.isInflight(qid)) {
         // Cancelled, given up, or not ours: a late piece is dropped.
         return;
     }
-    const bool last = (piece.flags & proto2::kTileLast) != 0;
+    const bool last = (piece.flags & proto::kTileLast) != 0;
     TileCache* cache = cacheFor(qid);
     if (cache != nullptr) {
         cache->ingestPiece(piece);
@@ -908,7 +908,7 @@ void Client::routeTilePiece(const proto2::TilePiece& piece) {
     if (cache == nullptr || !cache->owns(qid)) {
         // The cache failed the request (a gap in the offsets, or a bad piece). Stop
         // the server from sending the rest.
-        send(ctrl2::TileCancel{qid});
+        send(ctrl::TileCancel{qid});
         finishTile(qid);
         pumpTiles();
     }

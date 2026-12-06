@@ -1,7 +1,7 @@
-# Photon client architecture v2
+# Photon client architecture
 
 **Status:** draft, agreed 2026-11-22; `photon-backend` retired 2026-11-23. Nothing here is built yet unless it says so.
-Wire format: [protocol-v2.md](protocol-v2.md). Server pipeline background: the photon-server handoff
+Wire format: [protocol.md](protocol.md). Server pipeline background: the photon-server handoff
 (ingest pool → decoder → aggregator → InfluxDB + live ring).
 
 ## What changes
@@ -9,7 +9,7 @@ Wire format: [protocol-v2.md](protocol-v2.md). Server pipeline background: the p
 Today every user runs a local C++ `photon-backend` that owns sources, DBC decoding and a local TSDB,
 and the ImGui UI talks to it over `ws://127.0.0.1:8765` (protocol v1).
 
-In v2 the **Go server is the only backend**. Clients connect straight to it:
+Now the **Go server is the only backend**. Clients connect straight to it:
 
 ```
 Car ──CANP :6100──▶ photon-server ──▶ InfluxDB 3 (history)
@@ -52,7 +52,7 @@ PCAN adapter ─▶ photon-pcan ─CANP─▶ photon-server (laptop, local mode)
 
 ## Where the old backend's jobs go
 
-| `photon-backend` today | v2 |
+| `photon-backend` (retired) | Now |
 |---|---|
 | `daq_tcp` source | Gone; the server is the source |
 | `pcan` source | `photon-pcan` → a server (laptop or main) |
@@ -72,9 +72,9 @@ fan-out on :6500, TCP video on :6700, and `startLiveWriter` / `startLocalUI` in 
 
 ## Inside the client (WASM / native)
 
-| Module | v2 |
+| Module | Now |
 |---|---|
-| Transport | v2 WebSocket client; keeps the existing reconnect backoff |
+| Transport | WebSocket client to the server's `/v2`; keeps the existing reconnect backoff |
 | Catalog | Names, units and ranges from the server's `catalog`. No decoding: `photon/decode` and the client's DBC files leave the client (user decision 2026-11-23: "client shouldn't parse on their side") |
 | Live store | New: per subscribed signal, a bounded ring of decoded samples about as long as the server's live ring |
 | TileCache | Same `TileKey` {session, dbc hash, signal, level, index} and IndexedDB; tiles come from the server; the live store fills the open tile at the live edge |
@@ -93,7 +93,7 @@ is no gap and no re-query.
 1. **Server endpoint:** `/v2` WebSocket, LAN token + Cloudflare JWT login, `hello`, `catalog`.
 2. **Live:** live ring, `LiveSamples` (decoded on the server), `subscribe`, `Gap`, telemetry-first send queue.
 3. **History:** `runs`, tiles from InfluxDB, a small cache of the live run's sealed tiles, query concurrency cap.
-4. **Client:** v2 transport, catalog (display only), live store, TileCache source swap; remove client-side DBC decoding.
+4. **Client:** new transport, catalog (display only), live store, TileCache source swap; remove client-side DBC decoding.
 5. **PCAN:** `photon-pcan`, server local mode, run upload + replay into InfluxDB, segment compression.
 6. **Video** on the shared socket.
 7. **Later:** CSV export, downlink, analysis.

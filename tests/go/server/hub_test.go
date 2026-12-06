@@ -43,8 +43,8 @@ func serveHub(t *testing.T, h *hub, cf bool) string {
 	return "ws" + strings.TrimPrefix(srv.URL, "http") + "/v2"
 }
 
-// dialV2 opens a WebSocket to url with the given request headers.
-func dialV2(t *testing.T, url string, hdr http.Header) *wsConn {
+// dialHub opens a WebSocket to url with the given request headers.
+func dialHub(t *testing.T, url string, hdr http.Header) *wsConn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -58,8 +58,8 @@ func dialV2(t *testing.T, url string, hdr http.Header) *wsConn {
 	return conn
 }
 
-// sendV2 writes v as one text message.
-func sendV2(t *testing.T, conn *wsConn, v any) {
+// sendJSON writes v as one text message.
+func sendJSON(t *testing.T, conn *wsConn, v any) {
 	t.Helper()
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -160,9 +160,9 @@ func TestV2HelloAckThenCatalog(t *testing.T) {
 	h := newTestHub(t)
 	cat := loadTestCatalog(t)
 	h.SetCatalog(cat)
-	conn := dialV2(t, serveHub(t, h, false), nil)
+	conn := dialHub(t, serveHub(t, h, false), nil)
 
-	sendV2(t, conn, hello(2, "secret"))
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
 	if ack.Type != "hello_ack" || ack.Protocol != 2 || ack.Server != "photon-server" {
@@ -249,9 +249,9 @@ func TestV2HelloAckThenCatalog(t *testing.T) {
 
 func TestV2BadTokenCloses1008(t *testing.T) {
 	h := newTestHub(t)
-	conn := dialV2(t, serveHub(t, h, false), nil)
+	conn := dialHub(t, serveHub(t, h, false), nil)
 
-	sendV2(t, conn, hello(2, "wrong"))
+	sendJSON(t, conn, hello(2, "wrong"))
 	expectCloseStatus(t, conn, wsStatusPolicyViolation)
 	if n := h.authFailures.Load(); n != 1 {
 		t.Fatalf("auth failures = %d, want 1", n)
@@ -262,7 +262,7 @@ func TestV2BadTokenCloses1008(t *testing.T) {
 func TestV2NoHelloClosesAfterTimeout(t *testing.T) {
 	h := newTestHub(t)
 	h.helloTimeout = 100 * time.Millisecond
-	conn := dialV2(t, serveHub(t, h, false), nil)
+	conn := dialHub(t, serveHub(t, h, false), nil)
 
 	start := time.Now()
 	closeError(t, conn)
@@ -273,9 +273,9 @@ func TestV2NoHelloClosesAfterTimeout(t *testing.T) {
 
 func TestV2ProtocolOneGetsErrorThenClose(t *testing.T) {
 	h := newTestHub(t)
-	conn := dialV2(t, serveHub(t, h, false), nil)
+	conn := dialHub(t, serveHub(t, h, false), nil)
 
-	sendV2(t, conn, hello(1, "secret"))
+	sendJSON(t, conn, hello(1, "secret"))
 	var e struct {
 		Type    string `json:"type"`
 		Code    string `json:"code"`
@@ -290,12 +290,12 @@ func TestV2ProtocolOneGetsErrorThenClose(t *testing.T) {
 
 func TestV2PingEchoesT(t *testing.T) {
 	h := newTestHub(t) // no catalog, so nothing else arrives after hello_ack
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
 
-	sendV2(t, conn, map[string]any{"type": "ping", "t_ms": 1700000000123})
+	sendJSON(t, conn, map[string]any{"type": "ping", "t_ms": 1700000000123})
 	var pong struct {
 		Type string          `json:"type"`
 		TMS  json.RawMessage `json:"t_ms"`
@@ -308,12 +308,12 @@ func TestV2PingEchoesT(t *testing.T) {
 
 func TestV2UnknownTypeGetsError(t *testing.T) {
 	h := newTestHub(t)
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
 
-	sendV2(t, conn, map[string]any{"type": "no_such_type"})
+	sendJSON(t, conn, map[string]any{"type": "no_such_type"})
 	var e struct {
 		Type string `json:"type"`
 		Code string `json:"code"`
@@ -326,8 +326,8 @@ func TestV2UnknownTypeGetsError(t *testing.T) {
 
 func TestV2BinaryAfterHelloGetsError(t *testing.T) {
 	h := newTestHub(t)
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
 
@@ -349,8 +349,8 @@ func TestV2BinaryAfterHelloGetsError(t *testing.T) {
 func TestV2SetCatalogPushesNewSHA(t *testing.T) {
 	h := newTestHub(t)
 	cat := loadTestCatalog(t)
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
 
@@ -365,7 +365,7 @@ func TestV2SetCatalogPushesNewSHA(t *testing.T) {
 	}
 
 	h.SetCatalog(cat) // same SHA: nothing is sent
-	sendV2(t, conn, map[string]any{"type": "ping", "t_ms": 1})
+	sendJSON(t, conn, map[string]any{"type": "ping", "t_ms": 1})
 	var pong struct {
 		Type string `json:"type"`
 	}
@@ -392,14 +392,14 @@ func TestV2ClearedCatalogIsNotSent(t *testing.T) {
 	h := newTestHub(t)
 	h.SetCatalog(loadTestCatalog(t))
 	h.SetCatalog(nil)
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
 	if ack.CatalogSHA != "" {
 		t.Fatalf("catalog_sha = %q after clearing, want empty", ack.CatalogSHA)
 	}
-	sendV2(t, conn, map[string]any{"type": "ping", "t_ms": 2})
+	sendJSON(t, conn, map[string]any{"type": "ping", "t_ms": 2})
 	var pong struct {
 		Type string `json:"type"`
 	}
@@ -449,8 +449,8 @@ func TestV2CFHelloAckUsesEmail(t *testing.T) {
 	h.verifier = newTestVerifier(t, jwks)
 	tok := signToken(t, testKey1(), "kid-1", goodClaims(time.Now(), "dev@example.com"))
 
-	conn := dialV2(t, serveHub(t, h, true), http.Header{"Cf-Access-Jwt-Assertion": []string{tok}})
-	sendV2(t, conn, hello(2, ""))
+	conn := dialHub(t, serveHub(t, h, true), http.Header{"Cf-Access-Jwt-Assertion": []string{tok}})
+	sendJSON(t, conn, hello(2, ""))
 	var ack helloAck
 	readInto(t, conn, &ack)
 	if ack.Type != "hello_ack" || ack.User != "dev@example.com" {
@@ -503,7 +503,7 @@ func TestV2CatalogFieldSet(t *testing.T) {
 // sent.
 func TestV2CatalogRangeNotFinite(t *testing.T) {
 	cat := loadDBC(t, "BO_ 1 N: 8 Node\n SG_ X : 0|8@1+ (1,0) [nan|inf] \"\" Node\n SG_ Y : 8|8@1+ (1,0) [0|255] \"\" Node\n\n", nil)
-	var doc v2CatalogMsg
+	var doc catalogMsg
 	if err := json.Unmarshal(catalogJSON(cat), &doc); err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +534,7 @@ func TestV2CatalogPeriodMS(t *testing.T) {
 		"BA_ \"GenMsgCycleTime\" BO_ 301 20;\n"+
 		"BA_ \"GenMsgCycleTime\" BO_ 303 100;\n",
 		[]dbc.SampleRate{{Messages: "Samp", Hz: 500}})
-	var doc v2CatalogMsg
+	var doc catalogMsg
 	if err := json.Unmarshal(catalogJSON(cat), &doc); err != nil {
 		t.Fatal(err)
 	}

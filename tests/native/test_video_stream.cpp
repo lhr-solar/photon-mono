@@ -1,11 +1,11 @@
-// Protocol v2 video logic: piece reassembly, flag mapping, seek qids, the gap text and
+// Server video logic: piece reassembly, flag mapping, seek qids, the gap text and
 // the subscription policy. The policy is driven tick by tick with the server's answers
 // simulated by noteVideoStatus.
-#include "photon/control_v2.hpp"
-#include "photon/protocol_v2.hpp"
+#include "photon/control.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/analysis_runtime.hpp"
 #include "photon_ui/clock_format.hpp"
-#include "photon_ui/video_v2.hpp"
+#include "photon_ui/video_stream.hpp"
 #include "test_harness.hpp"
 
 #include <cstdint>
@@ -15,11 +15,11 @@
 
 namespace {
 
-using photon::proto2::VideoChunk;
+using photon::proto::VideoChunk;
 using namespace photon::ui;
-namespace c2 = photon::ctrl2;
+namespace ctrl = photon::ctrl;
 
-constexpr std::size_t kPiece = photon::proto2::kVideoChunkMax;
+constexpr std::size_t kPiece = photon::proto::kVideoChunkMax;
 
 VideoChunk piece(std::uint64_t tMs, std::uint32_t frame, std::uint8_t flags, std::uint8_t stream,
                  std::size_t size, std::uint8_t fill) {
@@ -32,11 +32,11 @@ VideoChunk piece(std::uint64_t tMs, std::uint32_t frame, std::uint8_t flags, std
     return c;
 }
 
-constexpr std::uint8_t kF = photon::proto2::kVideoFirst;
-constexpr std::uint8_t kL = photon::proto2::kVideoLast;
-constexpr std::uint8_t kKey = photon::proto2::kVideoKeyframe;
-constexpr std::uint8_t kCfg = photon::proto2::kVideoConfig;
-constexpr std::uint8_t kRep = photon::proto2::kVideoReplay;
+constexpr std::uint8_t kF = photon::proto::kVideoFirst;
+constexpr std::uint8_t kL = photon::proto::kVideoLast;
+constexpr std::uint8_t kKey = photon::proto::kVideoKeyframe;
+constexpr std::uint8_t kCfg = photon::proto::kVideoConfig;
+constexpr std::uint8_t kRep = photon::proto::kVideoReplay;
 
 void testSinglePieceFrame() {
     VideoAssembler a;
@@ -177,26 +177,26 @@ void testGapText() {
     photon::ui::formatLocalClock(std::uint64_t{1'800'000'000'000}, from, sizeof(from));
     photon::ui::formatLocalClock(std::uint64_t{1'800'000'600'000}, to, sizeof(to));
 
-    c2::VideoGap none{1'800'000'000'000, 1'800'000'600'000, "none"};
+    ctrl::VideoGap none{1'800'000'000'000, 1'800'000'600'000, "none"};
     CHECK(videoGapText(none) == std::string("No video recorded ") + from + "\xE2\x80\x93" + to);
 
-    c2::VideoGap noEnd{1'800'000'000'000, 0, "none"};
+    ctrl::VideoGap noEnd{1'800'000'000'000, 0, "none"};
     CHECK(videoGapText(noEnd) == std::string("No video recorded since ") + from);
 
-    c2::VideoGap archived{1'800'000'000'000, 1'800'000'600'000, "archived"};
+    ctrl::VideoGap archived{1'800'000'000'000, 1'800'000'600'000, "archived"};
     CHECK(videoGapText(archived) == "Video for this time is archived, not on the server");
 
-    c2::VideoGap stale{1'800'000'000'000, 0, "stale"};
+    ctrl::VideoGap stale{1'800'000'000'000, 0, "stale"};
     CHECK(videoGapText(stale) == std::string("Camera offline since ") + from);
 
-    c2::VideoGap unknown{0, 0, "weird"};
+    ctrl::VideoGap unknown{0, 0, "weird"};
     CHECK(videoGapText(unknown) == "Video unavailable");
 }
 
 // --- Subscription policy -----------------------------------------------------
 
-c2::VideoStatus statusOf(const char* mode, std::optional<std::uint32_t> qid = std::nullopt) {
-    c2::VideoStatus st;
+ctrl::VideoStatus statusOf(const char* mode, std::optional<std::uint32_t> qid = std::nullopt) {
+    ctrl::VideoStatus st;
     st.mode = mode;
     st.qid = qid;
     return st;
@@ -360,7 +360,7 @@ void testAssemblerRejectsFrameWithoutFirst() {
 
 }  // namespace
 
-void runVideoV2Tests() {
+void runVideoStreamTests() {
     testSinglePieceFrame();
     testThreePieceFrame();
     testMissingMiddlePieceDropsFrame();

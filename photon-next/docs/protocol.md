@@ -1,14 +1,13 @@
-# Protocol v2
+# Client protocol
 
 **Status:** draft, 2026-11-22. Replaced protocol v1 (removed 2026-12-05) when the Go server became the only
-backend ([architecture-v2.md](architecture-v2.md)).
+backend ([architecture.md](architecture.md)).
 
 One WebSocket per client at `/v2`. Text frames carry JSON control messages; binary frames carry data.
 All binary integers are **little-endian**. Times are Unix time: `_ns` nanoseconds, `_ms` milliseconds.
 
 ## Binary frame header (12 bytes)
 
-Same shape as v1, so the framing code carries over.
 
 | Offset | Type | Name | Notes |
 |---|---|---|---|

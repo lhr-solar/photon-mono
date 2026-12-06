@@ -1,6 +1,6 @@
 #pragma once
 
-#include "photon/control_v2.hpp"
+#include "photon/control.hpp"
 #include "photon_ui/history_io.hpp"
 #include "photon_ui/tile_cache.hpp"
 
@@ -136,7 +136,7 @@ public:
     // Levels from hello_ack, for every bound run and the ones bound later.
     void setLevels(const std::vector<std::int64_t>& bucketMs);
     // A runs_list reply: a bound run whose rev changed drops its cached tiles.
-    void applyRuns(const std::vector<ctrl2::Run>& runs);
+    void applyRuns(const std::vector<ctrl::Run>& runs);
     void abandonRequests();
     void pump();
     // The cache that asked for qid (an analysis query), or nullptr.

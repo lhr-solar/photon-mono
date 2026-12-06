@@ -100,7 +100,7 @@ func newLiveBenchFixture(tb testing.TB, w liveBenchWorkload) liveBenchFixture {
 		}
 		f.raw = append(f.raw, frameBatch(uint64(liveBenchBaseNS/nsPerMs)+uint64(round), batch...)...)
 	}
-	if len(f.selected) > v2LiveFrames || len(f.frames) > liveScanMax || len(f.want) == 0 {
+	if len(f.selected) > liveFrames || len(f.frames) > liveScanMax || len(f.want) == 0 {
 		tb.Fatal("fixture exceeds one production ring scan or produces no samples")
 	}
 	return f
@@ -121,7 +121,7 @@ func checkLiveBenchMessages(tb testing.TB, messages [][]byte, want []liveSample)
 		if err != nil {
 			tb.Fatal(err)
 		}
-		if len(samples) == 0 || len(samples) > v2LiveSamplesMax {
+		if len(samples) == 0 || len(samples) > liveSamplesMax {
 			tb.Fatalf("encoded message has %d samples", len(samples))
 		}
 		got = append(got, samples...)
@@ -145,7 +145,7 @@ func TestLiveBenchmarkFixtures(t *testing.T) {
 		t.Run(w.name, func(t *testing.T) {
 			f := newLiveBenchFixture(t, w)
 			r := newLiveRing(max(liveScanMax, 2*len(f.frames)))
-			buf := make([]liveFrame, 0, v2LiveFrames)
+			buf := make([]liveFrame, 0, liveFrames)
 			var cursor uint64
 			for range 2 { // advancing a real cursor must also deliver the second batch
 				r.appendBuffer(f.raw)
@@ -171,7 +171,7 @@ func reportLiveBench(b *testing.B, frames, samples int) {
 }
 
 func BenchmarkLiveRingAppend(b *testing.B) {
-	for _, n := range []int{1, 128, v2LiveFrames} {
+	for _, n := range []int{1, 128, liveFrames} {
 		b.Run(fmt.Sprintf("frames_%d", n), func(b *testing.B) {
 			frames := make([]testFrame, n)
 			for i := range frames {
@@ -208,7 +208,7 @@ func BenchmarkLiveRingRead(b *testing.B) {
 			r := newLiveRing(liveScanMax)
 			r.appendBuffer(frameBatch(uint64(liveBenchBaseNS/nsPerMs), frames...))
 			keep := func(id uint32) bool { return selection == "dense" || selection == "sparse" && id == 0x100 }
-			buf := make([]liveFrame, 0, v2LiveFrames)
+			buf := make([]liveFrame, 0, liveFrames)
 			var got []liveFrame
 			var next, oldest uint64
 			b.ReportAllocs()
@@ -218,7 +218,7 @@ func BenchmarkLiveRingRead(b *testing.B) {
 			wantFrames, wantScanned := 0, liveScanMax
 			switch selection {
 			case "dense":
-				wantFrames, wantScanned = v2LiveFrames, v2LiveFrames
+				wantFrames, wantScanned = liveFrames, liveFrames
 			case "sparse":
 				wantFrames = liveScanMax / 64
 			}
@@ -269,7 +269,7 @@ func BenchmarkLivePipeline(b *testing.B) {
 			r := newLiveRing(max(liveScanMax, 2*len(f.frames)))
 			r.appendBuffer(f.raw)
 			cursor := r.head
-			buf := make([]liveFrame, 0, v2LiveFrames)
+			buf := make([]liveFrame, 0, liveFrames)
 			samples := make([]liveSample, 0, len(f.want))
 			var messages [][]byte
 			b.SetBytes(int64(len(f.raw)))
@@ -304,7 +304,7 @@ func BenchmarkLiveFanout(b *testing.B) {
 			samples := make([][]liveSample, clients)
 			messages := make([][][]byte, clients)
 			for i := range clients {
-				buffers[i] = make([]liveFrame, 0, v2LiveFrames)
+				buffers[i] = make([]liveFrame, 0, liveFrames)
 				samples[i] = make([]liveSample, 0, len(f.want))
 			}
 			b.ReportAllocs()

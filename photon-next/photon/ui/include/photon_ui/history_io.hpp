@@ -5,7 +5,7 @@
 
 namespace photon::ui {
 
-// Where a TileCache sends its tile requests. The client implements it on the v2
+// Where a TileCache sends its tile requests. The client implements it on its
 // socket (through TileRequestQueue); analysis uses a recorder that forwards to it.
 class HistoryIO {
 public:

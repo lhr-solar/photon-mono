@@ -1,8 +1,8 @@
-"""A whole station: photon-server from the station bundle, serving the web page and protocol v2.
+"""A whole station: photon-server from the station bundle, serving the web page and the /v2 socket.
 
 The server is the only backend now: the page and the UI speak /v2 straight to it. This
 checks the page is served, a /v2 hello is answered with hello_ack, a wrong token is
-refused, and the observer reports the v2 listeners. Ports are picked fresh each run,
+refused, and the observer reports the client listeners. Ports are picked fresh each run,
 so this can sit beside a live station.
 """
 
@@ -74,7 +74,7 @@ class Station(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"photon", body.lower())
 
-    def test_v2_hello_gets_hello_ack(self):
+    def test_hello_gets_hello_ack(self):
         frame = self.hello(PASSWORD)
         self.assertIsNotNone(frame, "no reply to the hello within 10 s")
         _, payload = frame
@@ -90,7 +90,7 @@ class Station(unittest.TestCase):
         self.assertTrue(frame is None or json.loads(frame[1]).get("type") != "hello_ack",
                         "a wrong token was answered with hello_ack")
 
-    def test_observer_reports_the_v2_listeners(self):
+    def test_observer_reports_the_client_listeners(self):
         with socket.create_connection(("127.0.0.1", self.observer_port), timeout=5) as sock:
             sock.sendall(client_auth(PASSWORD))
             line = sock.makefile("rb").readline()

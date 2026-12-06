@@ -1,8 +1,8 @@
-#include "photon/protocol_v2.hpp"
+#include "photon/protocol.hpp"
 
 #include "photon/endian.hpp"
 
-namespace photon::proto2 {
+namespace photon::proto {
 namespace {
 
 // Payload sizes the spec fixes. Sums are 64-bit so a huge count cannot wrap.
@@ -252,4 +252,4 @@ std::optional<VideoChunk> decodeVideoChunk(std::span<const std::uint8_t> bytes) 
     return chunk;
 }
 
-}  // namespace photon::proto2
+}  // namespace photon::proto

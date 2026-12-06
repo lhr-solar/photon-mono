@@ -49,8 +49,8 @@ func fixedLive(id string) func() string { return func() string { return id } }
 // tileConn dials h and completes hello, reading the hello_ack and the catalog.
 func tileConn(t *testing.T, h *hub) *wsConn {
 	t.Helper()
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
 	readMsg(t, conn) // the catalog, sent after hello_ack
@@ -60,12 +60,12 @@ func tileConn(t *testing.T, h *hub) *wsConn {
 // requestTile sends a tile_request.
 func requestTile(t *testing.T, conn *wsConn, qid uint32, run string, signal int64, level int, index int64) {
 	t.Helper()
-	sendV2(t, conn, map[string]any{"type": "tile_request", "qid": qid, "run": run, "signal": signal, "level": level, "index": index})
+	sendJSON(t, conn, map[string]any{"type": "tile_request", "qid": qid, "run": run, "signal": signal, "level": level, "index": index})
 }
 
 // readTile reads the pieces that answer qid, up to the one with the last flag. A
 // tile_error for qid fails the test.
-func readTile(t *testing.T, conn *wsConn, qid uint32) []v2Tile {
+func readTile(t *testing.T, conn *wsConn, qid uint32) []wireTile {
 	t.Helper()
 	pieces, msg := readTileReply(t, conn, qid)
 	if msg != "" {
@@ -77,9 +77,9 @@ func readTile(t *testing.T, conn *wsConn, qid uint32) []v2Tile {
 // readTileReply reads the messages that answer qid, up to the piece with the last
 // flag or a tile_error. It returns the pieces read, and the message of the tile_error
 // when there is one.
-func readTileReply(t *testing.T, conn *wsConn, qid uint32) ([]v2Tile, string) {
+func readTileReply(t *testing.T, conn *wsConn, qid uint32) ([]wireTile, string) {
 	t.Helper()
-	var pieces []v2Tile
+	var pieces []wireTile
 	for {
 		typ, data := readAny(t, conn)
 		if typ == wsText {
@@ -135,7 +135,7 @@ func newPausingQueryServer(t *testing.T, head, tail string, release <-chan struc
 
 // joinTile checks that the pieces come in order, with the last flag only on the
 // last, and joins them into one tile.
-func joinTile(t *testing.T, pieces []v2Tile) v2Tile {
+func joinTile(t *testing.T, pieces []wireTile) wireTile {
 	t.Helper()
 	out := pieces[0]
 	out.TMS, out.Raw, out.Min, out.Max, out.Mean = nil, nil, nil, nil, nil
@@ -297,7 +297,7 @@ func TestRunsListMarksTheLiveRun(t *testing.T) {
 	}}
 	h := newTileHub(t, f, fixedLive(tileTestRun))
 	conn := tileConn(t, h)
-	sendV2(t, conn, map[string]any{"type": "runs_list"})
+	sendJSON(t, conn, map[string]any{"type": "runs_list"})
 	var reply runsReply
 	readInto(t, conn, &reply)
 
@@ -328,7 +328,7 @@ func TestRunsListWithoutRevColumn(t *testing.T) {
 		return http.StatusOK, `{"id":"run-old","dbc_label":"A+B","dbc_sha":"aaa","start":1000,"end":2000}` + "\n"
 	}}
 	conn := tileConn(t, newTileHub(t, f, fixedLive(tileTestRun)))
-	sendV2(t, conn, map[string]any{"type": "runs_list"})
+	sendJSON(t, conn, map[string]any{"type": "runs_list"})
 	var reply runsReply
 	readInto(t, conn, &reply)
 
@@ -351,7 +351,7 @@ func TestRunsListOldSessionWithoutRevIsZero(t *testing.T) {
 				`{"id":"run-test","dbc_label":"A+B","dbc_sha":"bbb","start":3000,"end":3500,"rev":4}` + "\n"
 	}}
 	conn := tileConn(t, newTileHub(t, f, fixedLive(tileTestRun)))
-	sendV2(t, conn, map[string]any{"type": "runs_list"})
+	sendJSON(t, conn, map[string]any{"type": "runs_list"})
 	var reply runsReply
 	readInto(t, conn, &reply)
 	if len(reply.Runs) != 2 || reply.Runs[0].Rev != 0 || reply.Runs[1].Rev != 4 {
@@ -388,7 +388,7 @@ func TestRunsListCoverage(t *testing.T) {
 	want := map[string]float64{"run-full": 1, "run-gappy": 0.3, "run-none": 0, tileTestRun: 0}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		sendV2(t, conn, map[string]any{"type": "runs_list"})
+		sendJSON(t, conn, map[string]any{"type": "runs_list"})
 		var reply runsReply
 		readInto(t, conn, &reply)
 		got := map[string]float64{}
@@ -434,7 +434,7 @@ func TestRunsListDoesNotWaitForCoverage(t *testing.T) {
 	}}
 	conn := tileConn(t, newTileHub(t, f, fixedLive(tileTestRun)))
 	began := time.Now()
-	sendV2(t, conn, map[string]any{"type": "runs_list"})
+	sendJSON(t, conn, map[string]any{"type": "runs_list"})
 	var reply runsReply
 	readInto(t, conn, &reply)
 	if took := time.Since(began); took > time.Second {
@@ -450,7 +450,7 @@ func TestRunsListWithNoSessionTableIsEmpty(t *testing.T) {
 		return http.StatusBadRequest, "Error during planning: table 'public.iox.session' not found"
 	}}
 	conn := tileConn(t, newTileHub(t, f, fixedLive(tileTestRun)))
-	sendV2(t, conn, map[string]any{"type": "runs_list"})
+	sendJSON(t, conn, map[string]any{"type": "runs_list"})
 	if got := string(readMsg(t, conn)); got != `{"type":"runs","runs":[]}` {
 		t.Fatalf("reply = %s, want an empty runs list", got)
 	}
@@ -459,7 +459,7 @@ func TestRunsListWithNoSessionTableIsEmpty(t *testing.T) {
 func TestRunsListQueryErrorIsErrorReply(t *testing.T) {
 	f := &fakeQueries{reply: func(context.Context, fakeQuery) (int, string) { return http.StatusInternalServerError, "boom" }}
 	conn := tileConn(t, newTileHub(t, f, fixedLive(tileTestRun)))
-	sendV2(t, conn, map[string]any{"type": "runs_list"})
+	sendJSON(t, conn, map[string]any{"type": "runs_list"})
 	var e struct {
 		Type    string `json:"type"`
 		Code    string `json:"code"`
@@ -477,7 +477,7 @@ func TestHistoryOffAnswersWithoutQuerying(t *testing.T) {
 	h := newTestHub(t)
 	h.SetCatalog(loadTestCatalog(t))
 	conn := tileConn(t, h)
-	sendV2(t, conn, map[string]any{"type": "runs_list"})
+	sendJSON(t, conn, map[string]any{"type": "runs_list"})
 	if got := string(readMsg(t, conn)); got != `{"type":"runs","runs":[]}` {
 		t.Fatalf("runs reply = %s", got)
 	}
@@ -643,7 +643,7 @@ func TestTileRequestsThatAreRefused(t *testing.T) {
 // A tile_request without a usable qid gets bad_tile_request.
 func TestTileRequestMalformedIsBadRequest(t *testing.T) {
 	conn := tileConn(t, newTileHub(t, &fakeQueries{}, fixedLive(tileTestRun)))
-	sendV2(t, conn, json.RawMessage(`{"type":"tile_request","qid":"x"}`))
+	sendJSON(t, conn, json.RawMessage(`{"type":"tile_request","qid":"x"}`))
 	var e struct {
 		Type string `json:"type"`
 		Code string `json:"code"`
@@ -658,8 +658,8 @@ func TestTileRequestMalformedIsBadRequest(t *testing.T) {
 func TestTileWithoutCatalogIsTileError(t *testing.T) {
 	h := newHub(&Config{Password: "secret"}, NewClientGate("secret"), fixedLive(tileTestRun), newLiveRing(liveRingMinFrames),
 		newInfluxQuerier("http://127.0.0.1:1", "photon_test", "", 1), nil)
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
 	requestTile(t, conn, 6, "run-old", 0, 0, 0)
@@ -686,8 +686,8 @@ func TestTileCancelStopsTheRequest(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the query never started")
 	}
-	sendV2(t, conn, map[string]any{"type": "tile_cancel", "qid": 5})
-	sendV2(t, conn, map[string]any{"type": "ping", "t_ms": 1})
+	sendJSON(t, conn, map[string]any{"type": "tile_cancel", "qid": 5})
+	sendJSON(t, conn, map[string]any{"type": "ping", "t_ms": 1})
 	var pong struct {
 		Type string `json:"type"`
 	}
@@ -698,7 +698,7 @@ func TestTileCancelStopsTheRequest(t *testing.T) {
 	expectNothingElse(t, conn)
 }
 
-// At most v2MaxTileRequests requests are in flight for one client; the next is refused.
+// At most maxTileRequests requests are in flight for one client; the next is refused.
 func TestTooManyTileRequestsAreRefused(t *testing.T) {
 	signal, _ := plainSignal(t)
 	index := pastIndex(0)
@@ -707,10 +707,10 @@ func TestTooManyTileRequestsAreRefused(t *testing.T) {
 		return http.StatusOK, ""
 	}}
 	conn := tileConn(t, newTileHub(t, f, fixedLive(tileTestRun)))
-	for qid := uint32(1); qid <= v2MaxTileRequests+1; qid++ {
+	for qid := uint32(1); qid <= maxTileRequests+1; qid++ {
 		requestTile(t, conn, qid, "run-old", signal, 0, index)
 	}
-	if msg := readTileError(t, conn, v2MaxTileRequests+1); msg != "too many tile requests" {
+	if msg := readTileError(t, conn, maxTileRequests+1); msg != "too many tile requests" {
 		t.Fatalf("tile_error %q, want too many tile requests", msg)
 	}
 }
@@ -835,7 +835,7 @@ func TestSlowQueryDoesNotBlockTheReader(t *testing.T) {
 	t.Cleanup(unblock)
 
 	requestTile(t, conn, 1, "run-old", signal, 0, pastIndex(0))
-	sendV2(t, conn, map[string]any{"type": "ping", "t_ms": 2})
+	sendJSON(t, conn, map[string]any{"type": "ping", "t_ms": 2})
 	var pong struct {
 		Type string `json:"type"`
 	}
@@ -882,8 +882,8 @@ func TestTilePiecesFitTheLimit(t *testing.T) {
 		}
 		total := uint32(0)
 		for i, m := range pieces {
-			if len(m) > v2TilePieceMax {
-				t.Fatalf("level %d piece %d is %d bytes, over %d", level, i, len(m), v2TilePieceMax)
+			if len(m) > tilePieceMax {
+				t.Fatalf("level %d piece %d is %d bytes, over %d", level, i, len(m), tilePieceMax)
 			}
 			piece, err := decodeTile(m)
 			if err != nil {
@@ -1046,7 +1046,7 @@ func TestTileStreamsBeforeTheQueryEnds(t *testing.T) {
 	}
 
 	unblock()
-	tile := joinTile(t, append([]v2Tile{head}, readTile(t, conn, 7)...))
+	tile := joinTile(t, append([]wireTile{head}, readTile(t, conn, 7)...))
 	if tile.N != total || !tile.Sealed {
 		t.Fatalf("tile holds %d samples, sealed %v; want %d, sealed", tile.N, tile.Sealed, total)
 	}
@@ -1138,13 +1138,13 @@ func TestTileCancelMidReplyStopsTheRead(t *testing.T) {
 	if piece, err := decodeTile(data); err != nil || piece.QID != 5 || piece.Last {
 		t.Fatalf("first piece %+v, %v", piece, err)
 	}
-	sendV2(t, conn, map[string]any{"type": "tile_cancel", "qid": 5})
+	sendJSON(t, conn, map[string]any{"type": "tile_cancel", "qid": 5})
 	select {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the query still reads after tile_cancel")
 	}
-	sendV2(t, conn, map[string]any{"type": "ping", "t_ms": 3})
+	sendJSON(t, conn, map[string]any{"type": "ping", "t_ms": 3})
 	var pong struct {
 		Type string `json:"type"`
 	}
@@ -1247,7 +1247,7 @@ func TestLiveRunMultiPieceTileIsCachedOnce(t *testing.T) {
 // A streaming tile gives up when the client's tile queue takes nothing for the
 // stall limit, so a client that stops reading does not keep an InfluxDB slot.
 func TestTileSendGivesUpOnAStalledClient(t *testing.T) {
-	c := &v2Client{tileQ: make(chan outMsg), done: make(chan struct{})} // nobody reads tiles
+	c := &wireClient{tileQ: make(chan outMsg), done: make(chan struct{})} // nobody reads tiles
 	start := time.Now()
 	ok, timedOut := c.enqueueTileWithin(context.Background(), outMsg{typ: wsBinary}, 50*time.Millisecond)
 	if ok || !timedOut {

@@ -1,14 +1,14 @@
-// Protocol v2 end-to-end probe: drives the real photon_ui::Client against a running
+// End-to-end probe: drives the real photon_ui::Client against a running
 // photon-server and reports what the arena received. A console tool, not a ctest test.
 //
-//   photon-v2-probe <token> <seconds>                     subscribe to BPS_Status.Main_Battery_Voltage
-//   photon-v2-probe <token> <seconds> --expect-refused    wrong token: expect the 1008 refusal, then no retry
-//   photon-v2-probe <token> <seconds> --tiles             the live run's tiles through the real TileCache:
+//   photon-probe <token> <seconds>                     subscribe to BPS_Status.Main_Battery_Voltage
+//   photon-probe <token> <seconds> --expect-refused    wrong token: expect the 1008 refusal, then no retry
+//   photon-probe <token> <seconds> --tiles             the live run's tiles through the real TileCache:
 //                                                         one raw tile at the middle of the fed interval and the
 //                                                         coarse tiles over it. The fed interval is the span of the
 //                                                         live samples the probe sees, unless --window gives it:
-//   photon-v2-probe <token> <seconds> --tiles --window <fromMs> <toMs>
-//   photon-v2-probe <token> <seconds> --video [--replay-from <fromMs> <replaySeconds>]
+//   photon-probe <token> <seconds> --tiles --window <fromMs> <toMs>
+//   photon-probe <token> <seconds> --video [--replay-from <fromMs> <replaySeconds>]
 //                                                         the live run's video for <seconds>; with --replay-from,
 //                                                         the live run is pinned and played from fromMs, with a
 //                                                         seek half way. Frames are taken from the arena as the
@@ -21,7 +21,7 @@
 #include "photon_ui/client.hpp"
 #include "photon_ui/platform.hpp"
 #include "photon_ui/tile_cache.hpp"
-#include "photon_ui/video_v2.hpp"
+#include "photon_ui/video_stream.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -624,7 +624,7 @@ int runVideo(ClientArena& arena, Client& client, double liveSeconds, bool replay
 
     bool repOk = true;
     if (replay) {
-        const photon::ctrl2::Run* target = nullptr;
+        const photon::ctrl::Run* target = nullptr;
         for (const auto& r : arena.runs) {
             if (r.live) {
                 target = &r;
@@ -634,7 +634,7 @@ int runVideo(ClientArena& arena, Client& client, double liveSeconds, bool replay
         if (target == nullptr && !arena.runs.empty()) {
             target = &arena.runs.front();
         }
-        photon::ctrl2::Run liveByName;
+        photon::ctrl::Run liveByName;
         if (target == nullptr && !arena.server.liveRun.empty()) {
             // The server lists no runs (its history is not written), but hello_ack names the
             // live run. Pin it by that id, starting 60 s before now unless --replay-from gives a time.
@@ -690,7 +690,7 @@ int runPlot(ClientArena& arena, Client& client, double seconds, const std::strin
             std::uint64_t from, std::uint64_t to) {
     const double deadline = photon::ui::nowMs() + seconds * 1000.0;
     bool runsRequested = false;
-    const photon::ctrl2::Run* run = nullptr;
+    const photon::ctrl::Run* run = nullptr;
     while (photon::ui::nowMs() < deadline && !client.loginRefused() && run == nullptr) {
         client.tick(photon::ui::nowMs());
         if (arena.server.helloOk && !runsRequested) {
@@ -721,7 +721,7 @@ int runPlot(ClientArena& arena, Client& client, double seconds, const std::strin
         std::printf("plot: %s is not in the catalog\n", name.c_str());
         return 1;
     }
-    const photon::ctrl2::Run pinned = *run;
+    const photon::ctrl::Run pinned = *run;
     arena.pinRun(pinned);
     std::printf("plot: run=%s rev=%lld start_ms=%lld end_ms=%lld signal=%s id=%u window=%llu..%llu\n",
                 pinned.id.c_str(), static_cast<long long>(pinned.rev), static_cast<long long>(pinned.startMs),
@@ -785,7 +785,7 @@ int main(int argc, char** argv) {
         return rc;
     }
     if (argc < 3) {
-        std::fprintf(stderr, "usage: photon-v2-probe <token> <seconds> [--expect-refused | --tiles [--window <fromMs> <toMs>]]\n");
+        std::fprintf(stderr, "usage: photon-probe <token> <seconds> [--expect-refused | --tiles [--window <fromMs> <toMs>]]\n");
         return 2;
     }
     const std::string token = argv[1];
@@ -804,7 +804,7 @@ int main(int argc, char** argv) {
                 replaySeconds = std::atof(argv[i + 2]);
                 i += 2;
             } else {
-                std::fprintf(stderr, "usage: photon-v2-probe <token> <seconds> --video [--replay-from <fromMs> <replaySeconds>]\n");
+                std::fprintf(stderr, "usage: photon-probe <token> <seconds> --video [--replay-from <fromMs> <replaySeconds>]\n");
                 return 2;
             }
         }
@@ -821,7 +821,7 @@ int main(int argc, char** argv) {
                 haveWindow = true;
                 i += 2;
             } else {
-                std::fprintf(stderr, "usage: photon-v2-probe <token> <seconds> --tiles [--window <fromMs> <toMs>]\n");
+                std::fprintf(stderr, "usage: photon-probe <token> <seconds> --tiles [--window <fromMs> <toMs>]\n");
                 return 2;
             }
         }

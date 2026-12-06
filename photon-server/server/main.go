@@ -169,7 +169,7 @@ func main() {
 	pool := newBatchPool(cfg.Ingest.count(), cfg.Ingest.bufferSize())
 	log.Printf("[photon-server] Ingest pool %s", cfg.Ingest)
 
-	// The live ring keeps the recent frames for protocol v2 clients.
+	// The live ring keeps the recent frames for clients.
 	ring := newLiveRing(liveRingFrames(cfg))
 	ringFrames, _ := ring.stats()
 	log.Printf("[photon-server] Live ring %d frames (%.1f MiB, %s at peak)",
@@ -193,7 +193,7 @@ func main() {
 		}
 	}
 
-	// Protocol v2 clients see the live run as the frame session ID.
+	// Clients see the live run as the frame session ID.
 	liveRun := func() string {
 		if session == nil {
 			return ""
@@ -211,7 +211,7 @@ func main() {
 	decoder := startCANDecoder(cfg.CAN, session)
 	// The observer can change these while the server runs.
 	canConfig := newCANSettings(cfg.CAN, decoder, session)
-	// Protocol v2 clients get each catalog the decoder uses, and the observer's
+	// Clients get each catalog the decoder uses, and the observer's
 	// changes to it.
 	canConfig.onCatalog = hub.SetCatalog
 	if decoder != nil {

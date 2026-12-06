@@ -388,7 +388,7 @@ void AnalysisRuntime::setLevels(const std::vector<std::int64_t>& bucketMs) {
     }
 }
 
-void AnalysisRuntime::applyRuns(const std::vector<ctrl2::Run>& runs) {
+void AnalysisRuntime::applyRuns(const std::vector<ctrl::Run>& runs) {
     for (auto& run : runs_) {
         for (const auto& r : runs) {
             if (r.id == run->binding().sessionId) {

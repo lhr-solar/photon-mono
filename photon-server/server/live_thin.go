@@ -9,12 +9,12 @@ import (
 Live thinning, for a client whose link cannot carry the live data it subscribed
 to. The pusher asks the client's flowState for the queueing delay (flow.go) and:
 
-  - while it stays at or over v2ThinUp and is not falling, doubles the thinning
-    interval, at most once per v2ThinHold: 0 (every sample), v2ThinMin, ... up to
-    v2ThinMax;
-  - after v2ThinCalm at or under v2ThinDown, halves it, and from below v2ThinMin
+  - while it stays at or over thinUp and is not falling, doubles the thinning
+    interval, at most once per thinHold: 0 (every sample), thinMin, ... up to
+    thinMax;
+  - after thinCalm at or under thinDown, halves it, and from below thinMin
     goes back to every sample;
-  - at or over v2LivePause, stops sending live data until the delay falls. The ring
+  - at or over livePause, stops sending live data until the delay falls. The ring
     moves on meanwhile, so a long pause ends in a Gap, and the client fills the
     hole from tiles.
 
@@ -25,16 +25,16 @@ live_rate message.
 */
 
 const (
-	v2ThinUp    = 500 * time.Millisecond  // queueing delay that thins live data further
-	v2ThinDown  = 150 * time.Millisecond  // queueing delay low enough to thin less
-	v2ThinHold  = time.Second             // shortest time between two steps up
-	v2ThinCalm  = 5 * time.Second         // how long the delay stays low before a step down
-	v2ThinMin   = 10 * time.Millisecond   // the first thinning interval
-	v2ThinMax   = time.Second             // the longest thinning interval
-	v2LivePause = 2500 * time.Millisecond // queueing delay that stops live data
-	// v2LivePauseCheck is how often a paused pusher looks at the delay again when
+	thinUp    = 500 * time.Millisecond  // queueing delay that thins live data further
+	thinDown  = 150 * time.Millisecond  // queueing delay low enough to thin less
+	thinHold  = time.Second             // shortest time between two steps up
+	thinCalm  = 5 * time.Second         // how long the delay stays low before a step down
+	thinMin   = 10 * time.Millisecond   // the first thinning interval
+	thinMax   = time.Second             // the longest thinning interval
+	livePause = 2500 * time.Millisecond // queueing delay that stops live data
+	// livePauseCheck is how often a paused pusher looks at the delay again when
 	// no ack comes.
-	v2LivePauseCheck = 100 * time.Millisecond
+	livePauseCheck = 100 * time.Millisecond
 )
 
 // thinBucket holds one signal's samples in one interval: the lowest, highest and
@@ -87,7 +87,7 @@ type liveThin struct {
 	carry     []liveSample // samples of buckets closed by an interval change, not sent yet
 	changed   time.Time    // when the interval last changed
 	stepDelay time.Duration
-	calmSince time.Time // when the delay went at or under v2ThinDown; zero while above
+	calmSince time.Time // when the delay went at or under thinDown; zero while above
 }
 
 func newLiveThin() *liveThin {
@@ -119,24 +119,24 @@ func (t *liveThin) holding() bool {
 func (t *liveThin) adjust(d time.Duration, now time.Time) bool {
 	old := t.interval
 	switch {
-	case d >= v2ThinUp:
+	case d >= thinUp:
 		t.calmSince = time.Time{}
 		// A delay already falling since the last step is the backlog draining: wait.
-		if now.Sub(t.changed) >= v2ThinHold && (old == 0 || d >= t.stepDelay) {
+		if now.Sub(t.changed) >= thinHold && (old == 0 || d >= t.stepDelay) {
 			if old == 0 {
-				t.interval = v2ThinMin
+				t.interval = thinMin
 			} else {
-				t.interval = min(old*2, v2ThinMax)
+				t.interval = min(old*2, thinMax)
 			}
 			t.stepDelay = d
 		}
-	case d <= v2ThinDown:
+	case d <= thinDown:
 		if t.calmSince.IsZero() {
 			t.calmSince = now
 		}
-		if old > 0 && now.Sub(t.calmSince) >= v2ThinCalm {
+		if old > 0 && now.Sub(t.calmSince) >= thinCalm {
 			t.interval = old / 2
-			if t.interval < v2ThinMin {
+			if t.interval < thinMin {
 				t.interval = 0
 			}
 			t.calmSince = now
@@ -215,9 +215,9 @@ func sortSamples(s []liveSample) {
 	sort.SliceStable(s, func(i, j int) bool { return s[i].TNS < s[j].TNS })
 }
 
-// v2LiveRate tells a client how its live data is thinned: interval_ms 0 is every
+// liveRate tells a client how its live data is thinned: interval_ms 0 is every
 // sample; paused is set while live data waits for the client's link.
-type v2LiveRate struct {
+type liveRate struct {
 	Type       string `json:"type"`
 	IntervalMS int64  `json:"interval_ms"`
 	Paused     bool   `json:"paused"`

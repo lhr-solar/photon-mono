@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// The store has no read path of its own any more: the protocol v2 readers read
+// The store has no read path of its own any more: the client readers read
 // the video store and the live ring. These helpers let the store tests check
 // what was written, by scanning the chunk that holds the message.
 

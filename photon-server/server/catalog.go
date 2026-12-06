@@ -8,23 +8,23 @@ import (
 	"server/dbc"
 )
 
-// v2CatalogMsg is the catalog control message of protocol v2. It is for display
+// catalogMsg is the catalog control message of the client protocol. It is for display
 // only: the client never decodes with it.
-type v2CatalogMsg struct {
+type catalogMsg struct {
 	Type     string             `json:"type"`
 	SHA      string             `json:"sha"`
 	Buses    []string           `json:"buses"`
-	Messages []v2CatalogMessage `json:"messages"`
+	Messages []catalogMessage `json:"messages"`
 }
 
-type v2CatalogMessage struct {
+type catalogMessage struct {
 	ID      uint32            `json:"id"`
 	Name    string            `json:"name"`
 	Bus     int               `json:"bus"`
-	Signals []v2CatalogSignal `json:"signals"`
+	Signals []catalogSignal `json:"signals"`
 }
 
-type v2CatalogSignal struct {
+type catalogSignal struct {
 	Index    int     `json:"index"`
 	Name     string  `json:"name"`
 	Unit     string  `json:"unit"`
@@ -42,32 +42,32 @@ type v2CatalogSignal struct {
 // with a log line. integer says the scaled value is always a whole number. It
 // returns nil, after logging why, when c cannot be encoded.
 func catalogJSON(c *dbc.Catalog) []byte {
-	msg := v2CatalogMsg{
+	msg := catalogMsg{
 		Type:     "catalog",
 		SHA:      c.SHA,
 		Buses:    append([]string{}, c.Buses...),
-		Messages: make([]v2CatalogMessage, 0, len(c.Messages)),
+		Messages: make([]catalogMessage, 0, len(c.Messages)),
 	}
 	index := 0
 	rangeLogged := false
 	for _, m := range c.Messages {
-		cm := v2CatalogMessage{
+		cm := catalogMessage{
 			ID:      m.ID,
 			Name:    m.Name,
 			Bus:     busIndex(c.Buses, m.Bus),
-			Signals: make([]v2CatalogSignal, 0, len(m.Signals)),
+			Signals: make([]catalogSignal, 0, len(m.Signals)),
 		}
 		for i := range m.Signals {
 			sig := &m.Signals[i]
 			lo, hi := sig.Min, sig.Max
 			if !finite(lo) || !finite(hi) {
 				if !rangeLogged {
-					log.Printf("[photon-server] v2 catalog %s: %s.%s has a range that is not a number; sent as 0 to 0", c.SHA, m.Name, sig.Name)
+					log.Printf("[photon-server] catalog %s: %s.%s has a range that is not a number; sent as 0 to 0", c.SHA, m.Name, sig.Name)
 					rangeLogged = true
 				}
 				lo, hi = 0, 0
 			}
-			cm.Signals = append(cm.Signals, v2CatalogSignal{
+			cm.Signals = append(cm.Signals, catalogSignal{
 				Index:    index,
 				Name:     sig.Name,
 				Unit:     sig.Unit,
@@ -83,7 +83,7 @@ func catalogJSON(c *dbc.Catalog) []byte {
 	}
 	out, err := json.Marshal(msg)
 	if err != nil {
-		log.Printf("[photon-server] v2 catalog %s not encoded: %v", c.SHA, err)
+		log.Printf("[photon-server] catalog %s not encoded: %v", c.SHA, err)
 		return nil
 	}
 	return out

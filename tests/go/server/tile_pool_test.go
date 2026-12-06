@@ -64,7 +64,7 @@ func TestTilePiecesReturnWhenTheClientGoesAway(t *testing.T) {
 // The messages still queued when a writer stops give their buffers back, and the
 // queue is left empty.
 func TestQueuedTilePiecesReturnWhenTheWriterStops(t *testing.T) {
-	c := newV2Client(nil)
+	c := newWireClient(nil)
 	out0 := tilePiecesOut()
 	for range 3 {
 		pb := tilePieces.get()
@@ -109,7 +109,7 @@ func TestCachedTileIsUnaffectedByPooling(t *testing.T) {
 		t.Fatalf("cache holds %d pieces (found %v), want %d", len(msgs), ok, len(first))
 	}
 	for i, m := range msgs {
-		if qid := binary.LittleEndian.Uint32(m[v2HeaderSize:]); qid != 1 {
+		if qid := binary.LittleEndian.Uint32(m[wireHeaderSize:]); qid != 1 {
 			t.Fatalf("cached piece %d has qid %d, want 1", i, qid)
 		}
 	}

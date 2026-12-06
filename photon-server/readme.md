@@ -1,6 +1,6 @@
 # Photon Server
 
-Photon Server is the ingest server and the only backend on the **PC**: CANP from the car, video, the observer, and the protocol v2 socket (`/v2`) that the UI and the page connect to. Laptops connect to it over the LAN. The Oracle relay box is gone; the car connects straight to this process.
+Photon Server is the ingest server and the only backend on the **PC**: CANP from the car, video, the observer, and the client socket (`/v2`) that the UI and the page connect to. Laptops connect to it over the LAN. The Oracle relay box is gone; the car connects straight to this process.
 
 Telemetry rides the lightweight CANP wire protocol over TCP. Incoming H.264 from the car/pit is accepted as RTP/UDP, stored as a **separate** compressed elementary stream (never re-encoded), and served via GOP pointers. See [docs/video-protocol.md](docs/video-protocol.md) for the wire format.
 
@@ -36,8 +36,8 @@ Telemetry rides the lightweight CANP wire protocol over TCP. Incoming H.264 from
 | `6200` | UDP+TCP | `0.0.0.0` | Video ingress: RTP/H.264; TCP is length-prefixed (`-video-ingress-port`, `-video-ingress`) |
 | `6201` | UDP | `0.0.0.0` | RTCP sender reports for video clock alignment (RTP port plus one) |
 | `5400` | TCP | `0.0.0.0` | Observer: JSON telemetry / TUI (`-observer-port`, `-observer`) |
-| `6900` | TCP (HTTP, WebSocket) | `0.0.0.0` | Protocol v2 clients on the LAN at `/v2`; the page at `/` with `-web-dir` (`-client-port`, `PHOTON_CLIENT_PORT`; `-v2-port` / `PHOTON_V2_PORT` are deprecated aliases) |
-| `6901` | TCP (WebSocket) | `127.0.0.1` | Protocol v2 `/v2` behind Cloudflare Access (`-cf-port`, `PHOTON_CF_PORT`; `-v2-cf-port` / `PHOTON_V2_CF_PORT` are deprecated aliases) |
+| `6900` | TCP (HTTP, WebSocket) | `0.0.0.0` | Clients on the LAN at `/v2`; the page at `/` with `-web-dir` (`-client-port`, `PHOTON_CLIENT_PORT`; `-v2-port` / `PHOTON_V2_PORT` are deprecated aliases) |
+| `6901` | TCP (WebSocket) | `127.0.0.1` | Clients at `/v2` behind Cloudflare Access (`-cf-port`, `PHOTON_CF_PORT`; `-v2-cf-port` / `PHOTON_V2_CF_PORT` are deprecated aliases) |
 | `2222` | TCP | `127.0.0.1` | photon-sshd admin shell / SFTP |
 
 ## Build

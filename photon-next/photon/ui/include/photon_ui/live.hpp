@@ -1,7 +1,7 @@
 #pragma once
 
-#include "photon/control_v2.hpp"
-#include "photon/protocol_v2.hpp"
+#include "photon/control.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/catalog.hpp"
 #include "photon_ui/telemetry.hpp"
 
@@ -12,7 +12,7 @@
 #include <unordered_set>
 #include <vector>
 
-// Pure conversions from protocol v2 messages to the client's tables: no sockets,
+// Pure conversions from protocol messages to the client's tables: no sockets,
 // no UI. The client and the arena call them; the native tests call them too.
 namespace photon::ui {
 
@@ -36,7 +36,7 @@ struct CatalogTable {
     std::string firstDuplicate;      // the name of the first duplicate, for one log line
 };
 
-CatalogTable buildCatalogTable(const ctrl2::Catalog& catalog);
+CatalogTable buildCatalogTable(const ctrl::Catalog& catalog);
 
 // Old client id to new client id, for every "Message.Signal" name in both tables.
 std::unordered_map<std::uint32_t, std::uint32_t> remapIds(const std::vector<SignalInfo>& from,
@@ -46,7 +46,7 @@ std::unordered_map<std::uint32_t, std::uint32_t> remapIds(const std::vector<Sign
 // one block per signal, in record order. Times are Unix ms: base_ns / 1e6 plus
 // dt_us / 1e3. A record for an index >= serverCount, or a value that is not a
 // finite number, is dropped.
-std::vector<TelemetryBlock> liveBlocks(const proto2::LiveSamples& live, std::uint32_t serverCount);
+std::vector<TelemetryBlock> liveBlocks(const proto::LiveSamples& live, std::uint32_t serverCount);
 
 // The server indexes (client id - 1) to send in a subscribe, sorted. Ids that are
 // 0 or past serverCount are left out: the server refuses a set with a stale index.

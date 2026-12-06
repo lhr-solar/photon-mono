@@ -51,7 +51,7 @@ void ConnectionSettings::draw(UiContext& ui) {
     statusRow("Catalog", ui.arena.catalogSha.substr(0, 12));
     const auto& server = ui.arena.server;
     statusRow("Round trip", server.rttMs < 0.0 ? std::string() : std::to_string(static_cast<int>(server.rttMs)) + " ms");
-    // The server thins live data when this link cannot carry it (protocol-v2 live_rate).
+    // The server thins live data when this link cannot carry it (protocol.md, live_rate).
     std::string live = "every sample";
     if (server.liveRate.paused) {
         live = "paused: link backed up";

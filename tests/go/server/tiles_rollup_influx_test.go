@@ -67,7 +67,7 @@ func TestTilesFromRollupIntoRealInfluxDB(t *testing.T) {
 	h.SetCatalog(cat)
 	conn := tileConn(t, h)
 	var qid uint32
-	fetch := func(signal int64, level int, index int64) v2Tile {
+	fetch := func(signal int64, level int, index int64) wireTile {
 		qid++
 		requestTile(t, conn, qid, sid, signal, level, index)
 		return joinTile(t, readTile(t, conn, qid))

@@ -162,23 +162,23 @@ std::uint64_t wallNowMs() {
 }
 
 // A run's span in Unix ms. A live run (or one with no end yet) ends now.
-std::uint64_t runStartMs(const ctrl2::Run& run) {
+std::uint64_t runStartMs(const ctrl::Run& run) {
     return run.startMs > 0 ? static_cast<std::uint64_t>(run.startMs) : 0;
 }
 
-std::uint64_t runEndMs(const ctrl2::Run& run) {
+std::uint64_t runEndMs(const ctrl::Run& run) {
     if (run.live || run.endMs <= 0 || run.endMs < run.startMs) {
         return wallNowMs();
     }
     return static_cast<std::uint64_t>(run.endMs);
 }
 
-bool runOnDate(const ctrl2::Run& run, const std::string& ymd) {
+bool runOnDate(const ctrl::Run& run, const std::string& ymd) {
     const auto start = runStartMs(run);
     return start != 0 && unixMsLooksLikeWall(start) && sessionOverlapsLocalYmd(start, runEndMs(run), ymd);
 }
 
-const ctrl2::Run* liveRun(const ClientArena& arena) {
+const ctrl::Run* liveRun(const ClientArena& arena) {
     for (const auto& run : arena.runs) {
         if (run.live) {
             return &run;
@@ -471,7 +471,7 @@ void LogDrawer::drawTab(UiContext& ui, ImVec2 size) {
 // back into it is replay of what the run has so far.
 void LogDrawer::scrubTo(UiContext& ui, std::uint64_t cursorMs) {
     if (!ui.arena.catalogPinned()) {
-        const ctrl2::Run* live = liveRun(ui.arena);
+        const ctrl::Run* live = liveRun(ui.arena);
         if (live == nullptr) {
             return;
         }
@@ -597,7 +597,7 @@ void LogDrawer::drawTimeline(UiContext& ui) {
         draggingTl_ = false;
         std::uint64_t t = ui.arena.displayCursorMs();
         if (!ui.arena.catalogPinned()) {
-            const ctrl2::Run* live = liveRun(ui.arena);
+            const ctrl::Run* live = liveRun(ui.arena);
             if (live != nullptr) {
                 ui.arena.pinRun(*live);
             }
@@ -677,7 +677,7 @@ void LogDrawer::drawCalendar(UiContext& ui) {
             std::snprintf(ymd, sizeof(ymd), "%04d-%02d-%02d", calYear_, calMonth_, day);
             const std::string date = ymd;
             // The day's runs, oldest first: a click on a day with runs plays its first run.
-            const ctrl2::Run* first = nullptr;
+            const ctrl::Run* first = nullptr;
             for (const auto& run : ui.arena.runs) {
                 if (runOnDate(run, date) && (first == nullptr || runStartMs(run) < runStartMs(*first))) {
                     first = &run;
@@ -727,13 +727,13 @@ void LogDrawer::drawRuns(UiContext& ui, float height) {
         ImGui::TextColored(theme::mutedFg(), "Loading runs…");
         return;
     }
-    std::vector<const ctrl2::Run*> rows;
+    std::vector<const ctrl::Run*> rows;
     for (const auto& run : ui.arena.runs) {
         if (selectedDate_.empty() || runOnDate(run, selectedDate_)) {
             rows.push_back(&run);
         }
     }
-    std::sort(rows.begin(), rows.end(), [](const ctrl2::Run* a, const ctrl2::Run* b) {
+    std::sort(rows.begin(), rows.end(), [](const ctrl::Run* a, const ctrl::Run* b) {
         if (a->startMs != b->startMs) {
             return a->startMs > b->startMs;
         }
@@ -748,7 +748,7 @@ void LogDrawer::drawRuns(UiContext& ui, float height) {
     const std::string& pinnedId = ui.arena.pinnedRunId();
     ImGui::BeginChild("##runs-list", ImVec2(0.0f, height), ImGuiChildFlags_None);
     for (std::size_t i = 0; i < rows.size(); ++i) {
-        const ctrl2::Run& run = *rows[i];
+        const ctrl::Run& run = *rows[i];
         const auto t0 = runStartMs(run);
         const auto t1 = runEndMs(run);
         const double durS = t1 > t0 ? static_cast<double>(t1 - t0) / 1000.0 : 0.0;

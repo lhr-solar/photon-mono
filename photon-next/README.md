@@ -2,7 +2,7 @@
 
 photon-next is the client: a Dear ImGui/ImPlot UI (WASM page or native `photon-ui`) that connects straight to the Go server's `/v2` WebSocket. The existing native client (`Photon`) is not modified. The Go ingest server (`photon-server`) is the only backend, and runs on the PC.
 
-With `-web-dir`, photon-server serves the page itself (the station bundle does this), at `http://127.0.0.1:6900/photon.html` on the **PC**. On a **laptop**, `photon client <pc-ip>` runs the UI against the PC's `/v2` socket. Wire format is protocol v2: [docs/protocol-v2.md](docs/protocol-v2.md).
+With `-web-dir`, photon-server serves the page itself (the station bundle does this), at `http://127.0.0.1:6900/photon.html` on the **PC**. On a **laptop**, `photon client <pc-ip>` runs the UI against the PC's `/v2` socket. Wire format is protocol v2: [docs/protocol.md](docs/protocol.md).
 
 ## Architecture
 

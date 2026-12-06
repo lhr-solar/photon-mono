@@ -192,10 +192,10 @@ void finishController(ICoreWebView2Controller* controller) {
         gCreating = false;
         return;
     }
-    ComPtr<ICoreWebView2Controller2> ctrl2;
-    if (SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(&ctrl2))) && ctrl2 != nullptr) {
+    ComPtr<ICoreWebView2Controller2> ctrl;
+    if (SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(&ctrl))) && ctrl != nullptr) {
         COREWEBVIEW2_COLOR bg{255, 0x8E, 0xB4, 0xD4};
-        ctrl2->put_DefaultBackgroundColor(bg);
+        ctrl->put_DefaultBackgroundColor(bg);
     }
     ComPtr<ICoreWebView2Settings> settings;
     if (SUCCEEDED(webview->get_Settings(&settings)) && settings != nullptr) {

@@ -1,4 +1,4 @@
-#include "photon/control_v2.hpp"
+#include "photon/control.hpp"
 
 #include "photon/json.hpp"
 
@@ -8,7 +8,7 @@
 #include <string_view>
 #include <utility>
 
-namespace photon::ctrl2 {
+namespace photon::ctrl {
 namespace {
 
 // Control messages nest three levels deep. Deeper input is refused before the
@@ -689,4 +689,4 @@ std::optional<Message> parse(std::string_view text, std::string* error) {
     return reject(error, "unknown control type");
 }
 
-}  // namespace photon::ctrl2
+}  // namespace photon::ctrl

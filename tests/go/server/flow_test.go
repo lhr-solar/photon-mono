@@ -9,7 +9,7 @@ import (
 // A client that does not ack is never held back and has no delay.
 func TestFlowOffHoldsNothing(t *testing.T) {
 	var f flowState
-	f.wrote(0, v2FlowWindow*2, time.Now())
+	f.wrote(0, flowWindow*2, time.Now())
 	f.ack(0, time.Now())
 	if f.held() || f.inFlight() != 0 {
 		t.Fatalf("held=%v inFlight=%d with flow control off", f.held(), f.inFlight())
@@ -23,16 +23,16 @@ func TestFlowOffHoldsNothing(t *testing.T) {
 }
 
 // Bytes in flight count up as messages are written and down as they are acked;
-// at v2FlowWindow the client is held.
+// at flowWindow the client is held.
 func TestFlowCountsBytesInFlight(t *testing.T) {
 	var f flowState
 	f.enable()
 	now := time.Now()
-	f.wrote(0, v2FlowWindow/2, now)
-	f.wrote(1, v2FlowWindow/2, now)
+	f.wrote(0, flowWindow/2, now)
+	f.wrote(1, flowWindow/2, now)
 	f.wrote(2, 100, now)
-	if !f.held() || f.inFlight() != v2FlowWindow+100 {
-		t.Fatalf("held=%v inFlight=%d, want held at %d", f.held(), f.inFlight(), v2FlowWindow+100)
+	if !f.held() || f.inFlight() != flowWindow+100 {
+		t.Fatalf("held=%v inFlight=%d, want held at %d", f.held(), f.inFlight(), flowWindow+100)
 	}
 	f.ack(1, now)
 	if f.held() || f.inFlight() != 100 {
@@ -94,7 +94,7 @@ func TestFlowDelayAndAckSignal(t *testing.T) {
 func TestWriterHoldsTilesAndBulkUntilAcked(t *testing.T) {
 	c := queueClient()
 	c.flow.enable()
-	c.flow.wrote(7, v2FlowWindow, time.Now())
+	c.flow.wrote(7, flowWindow, time.Now())
 	c.tileQ <- tagged("T")
 	c.bulk <- tagged("B")
 	c.live <- tagged("L")
@@ -125,8 +125,8 @@ func TestWriterHoldsTilesAndBulkUntilAcked(t *testing.T) {
 // A hello with acks turns flow control on, and hello_ack offers acks.
 func TestHelloAcksTurnsFlowOn(t *testing.T) {
 	h := newLiveHub(t, 1024)
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, map[string]any{"type": "hello", "protocol": 2, "token": "secret", "acks": true})
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, map[string]any{"type": "hello", "protocol": 2, "token": "secret", "acks": true})
 	var ack helloAck
 	readInto(t, conn, &ack)
 	offered := false
@@ -208,33 +208,33 @@ func TestThinSendsABucketOnceTimeHasPassedIt(t *testing.T) {
 	}
 }
 
-// The interval steps up at once on a high delay, then no faster than v2ThinHold and
-// not while the delay falls; it steps down after v2ThinCalm of low delay, and from
-// v2ThinMin back to every sample.
+// The interval steps up at once on a high delay, then no faster than thinHold and
+// not while the delay falls; it steps down after thinCalm of low delay, and from
+// thinMin back to every sample.
 func TestThinIntervalSteps(t *testing.T) {
 	th := newLiveThin()
 	t0 := time.Now()
-	if !th.adjust(600*time.Millisecond, t0) || th.interval != v2ThinMin {
-		t.Fatalf("interval %s after a high delay, want %s", th.interval, v2ThinMin)
+	if !th.adjust(600*time.Millisecond, t0) || th.interval != thinMin {
+		t.Fatalf("interval %s after a high delay, want %s", th.interval, thinMin)
 	}
-	if th.adjust(700*time.Millisecond, t0.Add(v2ThinHold/2)) {
-		t.Fatal("stepped up again within v2ThinHold")
+	if th.adjust(700*time.Millisecond, t0.Add(thinHold/2)) {
+		t.Fatal("stepped up again within thinHold")
 	}
-	if th.adjust(550*time.Millisecond, t0.Add(v2ThinHold)) {
+	if th.adjust(550*time.Millisecond, t0.Add(thinHold)) {
 		t.Fatal("stepped up while the delay was falling")
 	}
-	if !th.adjust(700*time.Millisecond, t0.Add(2*v2ThinHold)) || th.interval != 2*v2ThinMin {
-		t.Fatalf("interval %s, want %s", th.interval, 2*v2ThinMin)
+	if !th.adjust(700*time.Millisecond, t0.Add(2*thinHold)) || th.interval != 2*thinMin {
+		t.Fatalf("interval %s, want %s", th.interval, 2*thinMin)
 	}
-	calm := t0.Add(3 * v2ThinHold)
+	calm := t0.Add(3 * thinHold)
 	th.adjust(100*time.Millisecond, calm)
-	if th.adjust(100*time.Millisecond, calm.Add(v2ThinCalm/2)) {
-		t.Fatal("stepped down before v2ThinCalm")
+	if th.adjust(100*time.Millisecond, calm.Add(thinCalm/2)) {
+		t.Fatal("stepped down before thinCalm")
 	}
-	if !th.adjust(100*time.Millisecond, calm.Add(v2ThinCalm)) || th.interval != v2ThinMin {
-		t.Fatalf("interval %s after a calm, want %s", th.interval, v2ThinMin)
+	if !th.adjust(100*time.Millisecond, calm.Add(thinCalm)) || th.interval != thinMin {
+		t.Fatalf("interval %s after a calm, want %s", th.interval, thinMin)
 	}
-	if !th.adjust(100*time.Millisecond, calm.Add(2*v2ThinCalm)) || th.interval != 0 {
+	if !th.adjust(100*time.Millisecond, calm.Add(2*thinCalm)) || th.interval != 0 {
 		t.Fatalf("interval %s after another calm, want every sample", th.interval)
 	}
 }
@@ -282,7 +282,7 @@ func TestLiveThinsThenPausesForAClientThatStopsAcking(t *testing.T) {
 				return
 			}
 			if typ == wsBinary {
-				if hd, err := decodeV2Header(data); err == nil {
+				if hd, err := decodeHeader(data); err == nil {
 					s.seq = hd.Seq
 				}
 			} else {
@@ -313,7 +313,7 @@ func TestLiveThinsThenPausesForAClientThatStopsAcking(t *testing.T) {
 		}
 	}
 	feed(func(s seen) bool { return s.seq > 0 }, "the first samples")
-	sendV2(t, peer, map[string]any{"type": "ack", "seq": last.seq}) // one round trip measured
+	sendJSON(t, peer, map[string]any{"type": "ack", "seq": last.seq}) // one round trip measured
 
 	feed(func(s seen) bool {
 		for _, r := range s.rates {
@@ -330,6 +330,6 @@ func TestLiveThinsThenPausesForAClientThatStopsAcking(t *testing.T) {
 		t.Fatal("the client is not counted as paused")
 	}
 
-	sendV2(t, peer, map[string]any{"type": "ack", "seq": last.seq})
+	sendJSON(t, peer, map[string]any{"type": "ack", "seq": last.seq})
 	feed(func(s seen) bool { return !s.rates[len(s.rates)-1].Paused }, "live to resume")
 }

@@ -1,4 +1,4 @@
-#include "photon_ui/live_v2.hpp"
+#include "photon_ui/live.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -6,7 +6,7 @@
 
 namespace photon::ui {
 
-CatalogTable buildCatalogTable(const ctrl2::Catalog& catalog) {
+CatalogTable buildCatalogTable(const ctrl::Catalog& catalog) {
     CatalogTable table;
     table.buses = catalog.buses;
     std::unordered_set<std::string> names;
@@ -62,7 +62,7 @@ std::unordered_map<std::uint32_t, std::uint32_t> remapIds(const std::vector<Sign
     return remap;
 }
 
-std::vector<TelemetryBlock> liveBlocks(const proto2::LiveSamples& live, std::uint32_t serverCount) {
+std::vector<TelemetryBlock> liveBlocks(const proto::LiveSamples& live, std::uint32_t serverCount) {
     // Times in Unix ms as a double: 1.8e12 ms keeps about 0.25 us.
     const double baseMs = static_cast<double>(live.baseNs) / 1e6;
     std::vector<TelemetryBlock> blocks;

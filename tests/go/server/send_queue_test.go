@@ -7,8 +7,8 @@ import (
 
 // queueClient is a client with roomy queues, so a test can fill them before the
 // writer's order is read back with next.
-func queueClient() *v2Client {
-	return &v2Client{
+func queueClient() *wireClient {
+	return &wireClient{
 		control: make(chan outMsg, 64),
 		live:    make(chan outMsg, 64),
 		tileQ:   make(chan outMsg, 64),
@@ -21,7 +21,7 @@ func queueClient() *v2Client {
 func tagged(tag string) outMsg { return outMsg{typ: wsText, data: []byte(tag)} }
 
 // drain calls next until every queue is empty, and returns the tags in send order.
-func drain(t *testing.T, c *v2Client) string {
+func drain(t *testing.T, c *wireClient) string {
 	t.Helper()
 	var got []string
 	for len(c.control)+len(c.live)+len(c.tileQ)+len(c.bulk) > 0 {
@@ -46,17 +46,17 @@ func TestWriterSendsControlLiveTilesBulk(t *testing.T) {
 	}
 }
 
-// With live and tiles both waiting, a tile piece goes after every v2LiveBurst live
+// With live and tiles both waiting, a tile piece goes after every liveBurst live
 // messages, so tiles are not starved and live waits behind one piece at most.
 func TestWriterLetsATilePieceThroughEveryLiveBurst(t *testing.T) {
 	c := queueClient()
-	for range 2*v2LiveBurst + 4 {
+	for range 2*liveBurst + 4 {
 		c.live <- tagged("L")
 	}
 	for range 3 {
 		c.tileQ <- tagged("T")
 	}
-	burst := strings.Repeat("L", v2LiveBurst)
+	burst := strings.Repeat("L", liveBurst)
 	want := burst + "T" + burst + "T" + "LLLL" + "T"
 	if got := drain(t, c); got != want {
 		t.Fatalf("send order %q, want %q", got, want)
@@ -66,7 +66,7 @@ func TestWriterLetsATilePieceThroughEveryLiveBurst(t *testing.T) {
 // A control message still goes first, even when a tile piece is due.
 func TestWriterSendsControlBeforeADueTilePiece(t *testing.T) {
 	c := queueClient()
-	c.liveRun = v2LiveBurst
+	c.liveRun = liveBurst
 	c.tileQ <- tagged("T")
 	c.live <- tagged("L")
 	c.control <- tagged("C")

@@ -104,7 +104,7 @@ void printUsage() {
                  "\n"
                  "  photon-ui [--ws URL] [--password PASS] [--private|--shared] [--screen ID]\n"
                  "\n"
-                 "  --ws URL        protocol v2 WebSocket (default ws://127.0.0.1:6900/v2, or PHOTON_WS)\n"
+                 "  --ws URL        server WebSocket (default ws://127.0.0.1:6900/v2, or PHOTON_WS)\n"
                  "  --password P    LAN password sent in the hello (or PHOTON_PASSWORD); Cloudflare needs none\n"
                  "  --shared        Shared-console path (default). Catalog pin matches laptop UI\n"
                  "  --private       Loopback console path\n"

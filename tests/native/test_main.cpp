@@ -27,10 +27,10 @@ void runAnalysisWorkbookTests();
 void runAnalysisOverlayTests();
 void runPlotAxisTests();
 void runChartGridTests();
-void runProtocolV2Tests();
-void runControlV2Tests();
-void runLiveV2Tests();
-void runVideoV2Tests();
+void runProtocolTests();
+void runControlTests();
+void runLiveTests();
+void runVideoStreamTests();
 
 namespace {
 
@@ -118,10 +118,10 @@ int main() {
     runAnalysisOverlayTests();
     runPlotAxisTests();
     runChartGridTests();
-    runProtocolV2Tests();
-    runControlV2Tests();
-    runLiveV2Tests();
-    runVideoV2Tests();
+    runProtocolTests();
+    runControlTests();
+    runLiveTests();
+    runVideoStreamTests();
 
     std::fprintf(stdout, "photon-tests: %d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

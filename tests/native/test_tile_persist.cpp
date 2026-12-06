@@ -1,4 +1,4 @@
-#include "photon/protocol_v2.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/history_io.hpp"
 #include "photon_ui/tile_cache.hpp"
 #include "photon_ui/tile_levels.hpp"
@@ -19,13 +19,13 @@ using photon::ui::PersistedTile;
 using photon::ui::PersistedTileKey;
 using photon::ui::TileCache;
 using photon::ui::TileState;
-namespace proto2 = photon::proto2;
+namespace proto = photon::proto;
 
 const std::vector<std::int64_t> kLevels = {0, 10, 100, 1000, 10000, 60000, 600000};
 constexpr std::uint32_t kId = 7;  // client signal id; the wire index is kId - 1
 constexpr std::int64_t kRawSpan = photon::ui::kRawTileSpanMs;
-constexpr std::uint8_t kSealedLast = proto2::kTileSealed | proto2::kTileLast;
-constexpr std::uint8_t kLastOnly = proto2::kTileLast;
+constexpr std::uint8_t kSealedLast = proto::kTileSealed | proto::kTileLast;
+constexpr std::uint8_t kLastOnly = proto::kTileLast;
 constexpr const char* kRun = "run-1";
 constexpr const char* kSha = "sha-a";
 
@@ -238,7 +238,7 @@ void ingestSealedTile(TileCache& cache, LoggingIO& io, FakeTileStore& store, std
     CHECK(askSocket(cache, io, store, static_cast<std::uint64_t>(from),
                     static_cast<std::uint64_t>(from) + kRawSpan - 1) == 1);
     const auto piece = [&] {
-        proto2::TilePiece p;
+        proto::TilePiece p;
         p.qid = io.lastQid();
         p.signal = kId - 1;
         p.level = 0;
@@ -260,7 +260,7 @@ void ingestBigSealedTile(TileCache& cache, LoggingIO& io, FakeTileStore& store, 
     const auto from = static_cast<double>(index * kRawSpan);
     CHECK(askSocket(cache, io, store, static_cast<std::uint64_t>(from),
                     static_cast<std::uint64_t>(from) + kRawSpan - 1) == 1);
-    proto2::TilePiece p;
+    proto::TilePiece p;
     p.qid = io.lastQid();
     p.signal = kId - 1;
     p.level = 0;
@@ -505,7 +505,7 @@ void testPartialTileIsNotPersisted() {
     LoggingIO io;
     CHECK(askSocket(cache, io, store, 0, 9999) == 1);
     const auto qid = io.lastQid();
-    proto2::TilePiece first;
+    proto::TilePiece first;
     first.qid = qid;
     first.signal = kId - 1;
     first.index = 0;
@@ -518,7 +518,7 @@ void testPartialTileIsNotPersisted() {
     CHECK(store.putCount == 0);
     CHECK(cache.persistWrittenCount() == 0);
 
-    proto2::TilePiece last;
+    proto::TilePiece last;
     last.qid = qid;
     last.signal = kId - 1;
     last.index = 0;
@@ -541,7 +541,7 @@ void testOpenAndEmptyTilesAreNotWritten() {
     LoggingIO io;
 
     CHECK(askSocket(cache, io, store, 0, 9999) == 1);
-    proto2::TilePiece openPiece;
+    proto::TilePiece openPiece;
     openPiece.qid = io.lastQid();
     openPiece.signal = kId - 1;
     openPiece.index = 0;
@@ -553,7 +553,7 @@ void testOpenAndEmptyTilesAreNotWritten() {
     CHECK(isState(cache, 0, TileState::Open));
 
     CHECK(askSocket(cache, io, store, 10000, 19999) == 1);
-    proto2::TilePiece empty;
+    proto::TilePiece empty;
     empty.qid = io.lastQid();
     empty.signal = kId - 1;
     empty.index = 1;

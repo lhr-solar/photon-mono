@@ -1,6 +1,6 @@
 #pragma once
 
-#include "photon/protocol_v2.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/history_io.hpp"
 #include "photon_ui/tile_levels.hpp"
 #include "photon_ui/tile_store.hpp"
@@ -16,7 +16,7 @@
 
 namespace photon::ui {
 
-// Protocol v2 tiles of one run. The server decodes; a tile arrives as pieces (Tile
+// The server's tiles of one run. The server decodes; a tile arrives as pieces (Tile
 // 0x22) that the cache assembles by offset until the last piece.
 //   Requested  a tile_request is out; pieces are being assembled
 //   Open       complete, not sealed yet (the live edge): asked again every kOpenRefreshMs
@@ -72,7 +72,7 @@ struct Tile {
 };
 
 struct PlotArrays {
-    // Explicit breaks (from, to) for forEachPlotSegment. v2 tiles mark gaps with a NaN
+    // Explicit breaks (from, to) for forEachPlotSegment. Server tiles mark gaps with a NaN
     // point instead, so this stays empty for them; both break the line.
     std::vector<std::pair<double, double>> gaps;
     std::vector<double> t;
@@ -154,7 +154,7 @@ public:
 
     // Piece and error routing. Both return false when the qid is not in flight here
     // (cancelled, failed, or another cache's), so the caller drops the message.
-    bool ingestPiece(const proto2::TilePiece& piece);
+    bool ingestPiece(const proto::TilePiece& piece);
     bool ingestError(std::uint32_t qid);
 
     bool sampleAt(std::uint32_t signalId, std::uint64_t tMs, double& value) const;
@@ -165,7 +165,7 @@ public:
     // on 0,0 before a GPS fix.
     bool sampleFirstAbs(std::uint32_t signalId, double& value, double minAbs) const;
     // Plot arrays for a window at the level that fits maxPoints pixels, with line
-    // breaks at gaps (see the gap rules in protocol-v2.md).
+    // breaks at gaps (see the gap rules in protocol.md).
     PlotArrays gatherPlot(std::uint32_t signalId, std::uint64_t fromMs, std::uint64_t toMs,
                           std::uint32_t maxPoints = 0) const;
     // Raw values only, no breaks. Used by threshold crossings and cell pairing.

@@ -1,4 +1,4 @@
-#include "photon/protocol_v2.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/analysis_eval.hpp"
 #include "photon_ui/analysis_runtime.hpp"
 #include "photon_ui/analysis_workbook.hpp"
@@ -25,12 +25,12 @@ using photon::ui::AnalysisRuntime;
 using photon::ui::AnalysisTransform;
 using photon::ui::kAnalysisEventManual;
 using photon::ui::kAnalysisEventThreshold;
-namespace proto2 = photon::proto2;
+namespace proto = photon::proto;
 
-// Bucket widths as hello_ack carries them (photon-next/docs/protocol-v2.md).
+// Bucket widths as hello_ack carries them (photon-next/docs/protocol.md).
 const std::vector<std::int64_t> kLevels = {0, 10, 100, 1000, 10000, 60000, 600000};
 constexpr std::int64_t kRawSpanMs = 10000;
-constexpr std::uint8_t kSealedLast = proto2::kTileSealed | proto2::kTileLast;
+constexpr std::uint8_t kSealedLast = proto::kTileSealed | proto::kTileLast;
 
 // The query id of the most recent request for (signalId, level, index) on io, or 0.
 std::uint32_t qidOf(const AnalysisHistoryIO& io, std::uint32_t signalId, int level, std::int64_t index) {
@@ -44,9 +44,9 @@ std::uint32_t qidOf(const AnalysisHistoryIO& io, std::uint32_t signalId, int lev
 }
 
 // A raw tile of signalId as one sealed piece. The wire index is the client id less one.
-proto2::TilePiece rawPiece(std::uint32_t qid, std::uint32_t signalId, std::int64_t index,
+proto::TilePiece rawPiece(std::uint32_t qid, std::uint32_t signalId, std::int64_t index,
                            const std::vector<double>& t, const std::vector<double>& v) {
-    proto2::TilePiece p;
+    proto::TilePiece p;
     p.qid = qid;
     p.signal = signalId - 1;
     p.level = 0;
@@ -82,7 +82,7 @@ void deliverEnvelope(AnalysisBoundRun& run, std::uint32_t signalId) {
     if (qid == 0) {
         return;
     }
-    proto2::TilePiece p;
+    proto::TilePiece p;
     p.qid = qid;
     p.signal = signalId - 1;
     p.level = 1;

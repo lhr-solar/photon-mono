@@ -7,11 +7,11 @@
 #include <variant>
 #include <vector>
 
-// Protocol v2 JSON control messages (photon-next/docs/protocol-v2.md): one
+// JSON control messages of the client protocol (photon-next/docs/protocol.md): one
 // message per text frame, with a "type" field. serialize writes every field the
 // spec lists; parse accepts what the server sends and gives defaults for missing
 // fields. Both use the photon::json helpers the v1 control code uses.
-namespace photon::ctrl2 {
+namespace photon::ctrl {
 
 inline constexpr int kProtocolVersion = 2;
 
@@ -185,4 +185,4 @@ std::string serialize(const Message& msg);
 // or has a field of the wrong kind. error, when given, says why.
 std::optional<Message> parse(std::string_view text, std::string* error = nullptr);
 
-}  // namespace photon::ctrl2
+}  // namespace photon::ctrl

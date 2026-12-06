@@ -1,6 +1,6 @@
 package main
 
-// A small WebSocket (RFC 6455) implementation for protocol v2: the server
+// A small WebSocket (RFC 6455) implementation for the client protocol: the server
 // handshake, a client dial for tests and tools, whole-message reads and writes,
 // and the close handshake. No extensions (no compression) and no subprotocols.
 

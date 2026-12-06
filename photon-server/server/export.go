@@ -103,20 +103,20 @@ func (e *exportTickets) redeem(ticket string) (string, error) {
 	return v.user, nil
 }
 
-// v2ExportTicket is the reply to export_ticket_request.
-type v2ExportTicket struct {
+// wireExportTicket is the reply to export_ticket_request.
+type wireExportTicket struct {
 	Type   string `json:"type"`
 	Ticket string `json:"ticket"`
 	TTLMS  int64  `json:"ttl_ms"`
 }
 
 // startExportTicket answers export_ticket_request.
-func (c *v2Client) startExportTicket() {
+func (c *wireClient) startExportTicket() {
 	if c.hub.querier == nil {
 		c.enqueueError("history_off", "history is off on this server")
 		return
 	}
-	c.enqueue(encodeV2(v2ExportTicket{
+	c.enqueue(encodeJSON(wireExportTicket{
 		Type:   "export_ticket",
 		Ticket: c.hub.tickets.issue(c.user),
 		TTLMS:  exportTicketTTL.Milliseconds(),

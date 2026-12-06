@@ -1,14 +1,14 @@
 #pragma once
 
 #include "photon_ui/timeline.hpp"
-#include "photon/control_v2.hpp"
+#include "photon/control.hpp"
 #include "photon_ui/alarms.hpp"
 #include "photon_ui/catalog.hpp"
-#include "photon_ui/live_v2.hpp"
+#include "photon_ui/live.hpp"
 #include "photon_ui/signal_map.hpp"
 #include "photon_ui/telemetry.hpp"
 #include "photon_ui/tile_cache.hpp"
-#include "photon_ui/video_v2.hpp"
+#include "photon_ui/video_stream.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -63,7 +63,7 @@ struct PlotSignal {
     std::string unit;
 };
 
-// A span of live data the server skipped (protocol v2 Gap), in Unix ns. Step 2
+// A span of live data the server skipped (the protocol's Gap), in Unix ns. Step 2
 // fills these from tiles.
 struct GapSpan {
     std::int64_t fromNs = 0;
@@ -79,7 +79,7 @@ struct ServerInfo {
     std::vector<std::int64_t> levels;
     std::int64_t clockOffsetNs = 0;  // server_time_ns minus this machine's clock at hello_ack
     double rttMs = -1.0;             // the last ping's round trip; -1 before the first pong
-    ctrl2::LiveRate liveRate;        // how the server thins live data for this link
+    ctrl::LiveRate liveRate;        // how the server thins live data for this link
 };
 
 // Video over protocol v2 (the /v2 socket). The server says what it streams (mode,
@@ -92,7 +92,7 @@ struct VideoState {
     std::uint64_t tMs = 0;                     // the last video_status t_ms
     std::string clock;                         // its clock provenance
     bool haveStatus = false;
-    std::optional<ctrl2::VideoGap> gap;        // set while the stream has no video to show
+    std::optional<ctrl::VideoGap> gap;        // set while the stream has no video to show
     bool replay = false;                       // the last frame was replayed
     double wantedMs = -1.0e12;                 // the last time a screen showed video
     std::uint64_t frames = 0;                  // frames since the stream (re)started
@@ -124,11 +124,11 @@ public:
     void setLiveCursor(std::uint64_t serverNowMs);
     // Replaces the catalog. A new sha clears the rings and re-resolves the
     // signal map and the alarms by name.
-    CatalogChange applyCatalog(const ctrl2::Catalog& catalog);
+    CatalogChange applyCatalog(const ctrl::Catalog& catalog);
     // A past run is pinned for replay: its tiles, a local cursor, play and pause.
     bool catalogPinned() const { return pinned_; }
     const std::string& pinnedRunId() const { return pinnedRun_; }
-    void pinRun(const ctrl2::Run& run);
+    void pinRun(const ctrl::Run& run);
     void unpinRun();
     // A local playhead for the pinned run (scrub and play/pause). Clamped to the run.
     void applyPinnedTimeline(TimelineMode mode, std::uint64_t cursorMs);
@@ -210,12 +210,12 @@ public:
         return tiles_.runMaxMs();
     }
     const CellPack& cells() const { return cells_; }
-    // Video (protocol v2). The client pushes restarts and frames in order; the decoder
+    // Video from the server. The client pushes restarts and frames in order; the decoder
     // takes them with takeVideoEvents on the UI thread.
     void pushVideoRestart();
     void pushVideoFrame(const AssembledFrame& frame);
     std::deque<VideoEvent> takeVideoEvents();
-    void applyVideoStatus(const ctrl2::VideoStatus& status);
+    void applyVideoStatus(const ctrl::VideoStatus& status);
     // A screen is showing video now. The client reads it with the clock of its tick.
     void markVideoWanted() { video.wantedMs = tickMs_; }
     void noteTick(double nowMs) { tickMs_ = nowMs; }
@@ -235,7 +235,7 @@ public:
     std::string wsUrl = std::string(defaultWsUrl());
     ServerInfo server;
     std::vector<std::string> features;
-    std::vector<ctrl2::Run> runs;  // runs_list reply, newest first
+    std::vector<ctrl::Run> runs;  // runs_list reply, newest first
     std::vector<SignalInfo> signalCatalog;  // id = catalog index + 1
     std::vector<SignalExtra> signalExtra;            // parallel to signalCatalog
     std::vector<std::string> catalogBuses;

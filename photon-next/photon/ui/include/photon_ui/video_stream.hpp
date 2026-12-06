@@ -1,7 +1,7 @@
 #pragma once
 
-#include "photon/control_v2.hpp"
-#include "photon/protocol_v2.hpp"
+#include "photon/control.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/video_flags.hpp"
 
 #include <cstddef>
@@ -10,10 +10,10 @@
 #include <string>
 #include <vector>
 
-// Protocol v2 video, as pure logic: reassembling VideoChunk pieces into frames, the
+// The server's video, as pure logic: reassembling VideoChunk pieces into frames, the
 // qids of video_seek, the subscription policy (live, replay, seek, off) and the text
 // a gap shows. No I/O and no ImGui, so the native tests cover it. The wire is in
-// photon-next/docs/protocol-v2.md.
+// photon-next/docs/protocol.md.
 namespace photon::ui {
 
 // --- Frames ------------------------------------------------------------------
@@ -38,7 +38,7 @@ struct AssembledFrame {
 // queue), so it does not happen.
 class VideoAssembler {
 public:
-    std::optional<AssembledFrame> push(const proto2::VideoChunk& chunk);
+    std::optional<AssembledFrame> push(const proto::VideoChunk& chunk);
     // Forgets every partial frame: a new stream starts.
     void reset();
     // Partial frames given up (a piece missing, or a new frame before the last piece).
@@ -63,7 +63,7 @@ private:
 // VideoChunk's flags. The two bit layouts agree on bits 0 and 1; first, last and
 // replay are not decoder flags.
 std::uint8_t decoderFlags(std::uint8_t chunkFlags);
-inline bool isReplayChunk(std::uint8_t chunkFlags) { return (chunkFlags & proto2::kVideoReplay) != 0; }
+inline bool isReplayChunk(std::uint8_t chunkFlags) { return (chunkFlags & proto::kVideoReplay) != 0; }
 
 // What the client hands the decoder, in order: a restart (a new stream began, so
 // the decoder forgets what it held) or one frame.
@@ -90,7 +90,7 @@ inline bool isVideoQid(std::uint32_t qid) { return qid >= kVideoQidBase && qid <
 // --- Gap text ----------------------------------------------------------------
 
 // The line a gap shows over the video panels, with local clock times.
-std::string videoGapText(const ctrl2::VideoGap& gap);
+std::string videoGapText(const ctrl::VideoGap& gap);
 
 // --- Subscription policy -----------------------------------------------------
 
@@ -149,7 +149,7 @@ struct VideoCommand {
 VideoCommand decideVideo(const VideoInputs& in, VideoSession& session, double nowMs);
 
 // A video_status arrived. True when it answers the request the session waits on.
-bool noteVideoStatus(VideoSession& session, const ctrl2::VideoStatus& status);
+bool noteVideoStatus(VideoSession& session, const ctrl::VideoStatus& status);
 // The server sent an error: the request is dropped and retried after kVideoRetryMs.
 void noteVideoError(VideoSession& session, double nowMs);
 

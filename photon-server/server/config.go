@@ -20,7 +20,7 @@ const (
 	DefaultIngressPort      = 6100
 	DefaultObserverPort     = 5400
 	DefaultVideoIngressPort = 6200
-	DefaultClientPort       = 6900 // protocol v2 WebSocket for clients (the /v2 path)
+	DefaultClientPort       = 6900 // client WebSocket for clients (the /v2 path)
 	DefaultCFPort           = 6901 // the same handler behind Cloudflare Access
 	DefaultDataDir          = "./data"
 	DefaultInfluxURL        = "http://127.0.0.1:8181"
@@ -75,8 +75,8 @@ type Config struct {
 	IngressPort      int
 	ObserverPort     int
 	VideoIngressPort int
-	ClientPort       int    // protocol v2 WebSocket port on the LAN (clients connect to /v2); 0 = off
-	CFPort           int    // protocol v2 WebSocket port behind Cloudflare Access, 127.0.0.1 only; 0 = off
+	ClientPort       int    // client WebSocket port on the LAN (clients connect to /v2); 0 = off
+	CFPort           int    // client WebSocket port behind Cloudflare Access, 127.0.0.1 only; 0 = off
 	CFTeam           string // Cloudflare Access team name
 	CFAud            string // Cloudflare Access application AUD tag
 	WebDir           string // static web bundle served at /; empty = none
@@ -93,7 +93,7 @@ type Config struct {
 	CAN              CANConfig
 	Ingest           poolSizing    // sizes the ingest buffer pool
 	MemLimit         int64         // Go heap soft limit in bytes (debug.SetMemoryLimit); 0 = off
-	LiveSeconds      time.Duration // how far back the live ring for protocol v2 clients reaches
+	LiveSeconds      time.Duration // how far back the live ring for clients reaches
 	Archive          bool          // compress sealed chunks to .segz files in the background
 	ArchiveRemote    string        // rclone destination for the .segz files, e.g. sharepoint:photon/segments; empty = no upload
 	Rclone           string        // the rclone program used for uploads
@@ -426,7 +426,7 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 	fs.IntVar(&ingestRateFlag, "ingest-rate", cfg.Ingest.Rate, "peak CAN ingest in bytes/s; sizes the ingest pool")
 	fs.DurationVar(&ingestLatencyFlag, "ingest-latency", cfg.Ingest.Latency, "hand a buffer to the decoder at most this long after its first batch")
 	fs.DurationVar(&ingestStallFlag, "ingest-stall", cfg.Ingest.Stall, "decoder stall the ingest pool absorbs before TCP pushes back")
-	fs.DurationVar(&liveSecondsFlag, "live-seconds", cfg.LiveSeconds, "how far back the live ring for protocol v2 clients reaches; a client that falls further behind gets a gap")
+	fs.DurationVar(&liveSecondsFlag, "live-seconds", cfg.LiveSeconds, "how far back the live ring for clients reaches; a client that falls further behind gets a gap")
 	fs.Var(&memLimitFlag, "mem-limit", "Go heap soft limit, e.g. 96MiB; 0 = off (env PHOTON_MEM_LIMIT)")
 	fs.BoolVar(&archiveFlag, "archive", cfg.Archive, "compress sealed chunks to .segz files in the background (env PHOTON_ARCHIVE)")
 	fs.StringVar(&archiveRemoteFlag, "archive-remote", cfg.ArchiveRemote, "rclone destination for the compressed chunks, e.g. sharepoint:photon/segments; empty = no upload (env PHOTON_ARCHIVE_REMOTE)")
@@ -458,7 +458,7 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 		fmt.Fprintf(output, "  -ingest-rate int             peak CAN bytes/s for pool sizing (default %d, env: PHOTON_INGEST_RATE)\n", DefaultIngestRate)
 		fmt.Fprintf(output, "  -ingest-latency duration     max wait before a buffer goes to the decoder (default %s, env: PHOTON_INGEST_LATENCY)\n", DefaultIngestLatency)
 		fmt.Fprintf(output, "  -ingest-stall duration       decoder stall the pool absorbs (default %s, env: PHOTON_INGEST_STALL)\n", DefaultIngestStall)
-		fmt.Fprintf(output, "  -live-seconds duration       live ring window for protocol v2 clients (default %s, env: PHOTON_LIVE_SECONDS)\n", DefaultLiveSeconds)
+		fmt.Fprintf(output, "  -live-seconds duration       live ring window for clients (default %s, env: PHOTON_LIVE_SECONDS)\n", DefaultLiveSeconds)
 		fmt.Fprintf(output, "  -mem-limit size              Go heap soft limit, e.g. 96MiB; 0 = off (default 96MiB, env: PHOTON_MEM_LIMIT)\n")
 		fmt.Fprintf(output, "  -archive                     compress sealed chunks to .segz in the background (default %t, env: PHOTON_ARCHIVE)\n", true)
 		fmt.Fprintf(output, "  -archive-remote string       rclone destination for compressed chunks, empty = no upload (env: PHOTON_ARCHIVE_REMOTE)\n")

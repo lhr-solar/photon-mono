@@ -103,8 +103,8 @@ func newLiveHub(t *testing.T, capacity int) *hub {
 // that follows hello_ack is read too.
 func liveConn(t *testing.T, h *hub) *wsConn {
 	t.Helper()
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
 	if h.catalog != nil {
@@ -120,7 +120,7 @@ func subscribeTo(t *testing.T, conn *wsConn, indexes ...int64) {
 	if indexes == nil {
 		indexes = []int64{}
 	}
-	sendV2(t, conn, map[string]any{"type": "subscribe", "signals": indexes})
+	sendJSON(t, conn, map[string]any{"type": "subscribe", "signals": indexes})
 }
 
 // readAny reads the next message, of either kind.
@@ -143,11 +143,11 @@ func readSamples(t *testing.T, conn *wsConn) []liveSample {
 	if typ != wsBinary {
 		t.Fatalf("got text %s, want a binary message", data)
 	}
-	hd, err := decodeV2Header(data)
+	hd, err := decodeHeader(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hd.Type != v2MsgLiveSamples {
+	if hd.Type != msgLiveSamples {
 		t.Fatalf("message type %#x, want LiveSamples", hd.Type)
 	}
 	recs, err := decodeLiveSamples(data)
@@ -230,10 +230,10 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 // of it. A pipe holds nothing between its ends: a write waits until the other end
 // reads. So the client's queues fill exactly when the test stops reading. Nothing
 // runs yet; the caller starts what it needs (runLive starts all of it).
-func pipeClient(t *testing.T) (*v2Client, *wsConn) {
+func pipeClient(t *testing.T) (*wireClient, *wsConn) {
 	t.Helper()
 	srv, cli := net.Pipe()
-	c := newV2Client(newWSConn(srv, bufio.NewReader(srv), true))
+	c := newWireClient(newWSConn(srv, bufio.NewReader(srv), true))
 	t.Cleanup(func() {
 		close(c.done)
 		_ = srv.Close()
@@ -243,7 +243,7 @@ func pipeClient(t *testing.T) (*v2Client, *wsConn) {
 }
 
 // runLive starts the reader, writer and pusher of a pipe client, as serveWS does.
-func runLive(c *v2Client, h *hub) {
+func runLive(c *wireClient, h *hub) {
 	c.hub = h
 	go c.readLoop(context.Background(), time.Minute)
 	go c.writeLoop()
@@ -322,7 +322,7 @@ func TestLiveSeqCountsBinaryMessages(t *testing.T) {
 	h.SetCatalog(cat)
 	conn := liveConn(t, h)
 	subscribeTo(t, conn, sigIndexer(t, cat)("Std100", "A"))
-	sendV2(t, conn, map[string]any{"type": "ping", "t_ms": 5})
+	sendJSON(t, conn, map[string]any{"type": "ping", "t_ms": 5})
 	for range 3 {
 		h.ring.appendBuffer(liveBatch(nowMS(), repeatID(0x100, 2600)))
 	}
@@ -340,7 +340,7 @@ func TestLiveSeqCountsBinaryMessages(t *testing.T) {
 			pongs++
 			continue
 		}
-		hd, err := decodeV2Header(data)
+		hd, err := decodeHeader(data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -466,7 +466,7 @@ func TestBadSubscribeGetsError(t *testing.T) {
 // expectBadSubscribe sends body and fails unless the reply is bad_subscribe.
 func expectBadSubscribe(t *testing.T, conn *wsConn, body string) {
 	t.Helper()
-	sendV2(t, conn, json.RawMessage(body))
+	sendJSON(t, conn, json.RawMessage(body))
 	var e struct {
 		Type string `json:"type"`
 		Code string `json:"code"`
@@ -498,7 +498,7 @@ func TestCatalogChangeClearsSubscription(t *testing.T) {
 
 	// A ping and its pong are the only messages: no samples while nothing is
 	// subscribed. The pong comes first because control messages go out first.
-	sendV2(t, conn, map[string]any{"type": "ping", "t_ms": 7})
+	sendJSON(t, conn, map[string]any{"type": "ping", "t_ms": 7})
 	for {
 		typ, data := readAny(t, conn)
 		if typ == wsBinary {
@@ -537,8 +537,8 @@ func TestEmptySubscribeStopsLiveData(t *testing.T) {
 
 	subscribeTo(t, peer)
 	got := drainUntilSilent(t, peer, 300*time.Millisecond)
-	if got < v2LiveQueue+1 || got > v2LiveQueue+2 {
-		t.Fatalf("%d live messages after the stop, want %d or %d", got, v2LiveQueue+1, v2LiveQueue+2)
+	if got < liveQueue+1 || got > liveQueue+2 {
+		t.Fatalf("%d live messages after the stop, want %d or %d", got, liveQueue+1, liveQueue+2)
 	}
 }
 
@@ -613,11 +613,11 @@ func TestSlowClientGetsGapThenResumes(t *testing.T) {
 		if typ != wsBinary {
 			t.Fatalf("got text %s, want binary", data)
 		}
-		hd, err := decodeV2Header(data)
+		hd, err := decodeHeader(data)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if hd.Type == v2MsgGap {
+		if hd.Type == msgGap {
 			gap = data
 		}
 	}
@@ -654,7 +654,7 @@ func TestControlOvertakesQueuedLive(t *testing.T) {
 		h.ring.appendBuffer(liveBatch(nowMS(), repeatID(0x100, 1300)))
 	}
 	waitUntil(t, "the live queue to fill", func() bool { return len(c.live) == cap(c.live) })
-	c.enqueue(encodeV2(v2Pong{Type: "pong", TMS: json.RawMessage("7")}))
+	c.enqueue(encodeJSON(wirePong{Type: "pong", TMS: json.RawMessage("7")}))
 
 	// At most the message already in the writer can precede the pong.
 	before, samples := 0, 0
@@ -692,7 +692,7 @@ func TestControlOvertakesQueuedLive(t *testing.T) {
 // the order is fixed.
 func TestWriterSendsControlThenLiveThenBulk(t *testing.T) {
 	c, peer := pipeClient(t)
-	c.enqueue(encodeV2(v2Pong{Type: "pong", TMS: json.RawMessage("1")}))
+	c.enqueue(encodeJSON(wirePong{Type: "pong", TMS: json.RawMessage("1")}))
 	if !c.enqueueLive(outMsg{typ: wsBinary, data: encodeGap(1, 2)}) || !c.enqueueLive(outMsg{typ: wsBinary, data: encodeGap(3, 4)}) {
 		t.Fatal("live queue refused a message")
 	}
@@ -714,7 +714,7 @@ func TestWriterSendsControlThenLiveThenBulk(t *testing.T) {
 		if typ != wsBinary {
 			t.Fatalf("message %d is text, want a gap", i)
 		}
-		hd, err := decodeV2Header(data)
+		hd, err := decodeHeader(data)
 		if err != nil {
 			t.Fatal(err)
 		}

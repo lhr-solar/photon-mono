@@ -1,4 +1,4 @@
-#include "photon/control_v2.hpp"
+#include "photon/control.hpp"
 #include "photon/tsdb.hpp"
 #include "photon_ui/analysis_workbook.hpp"
 #include "test_harness.hpp"
@@ -180,7 +180,7 @@ void testYLockedRoundTrip() {
 }
 
 void testRunMatchAndBinding() {
-    photon::ctrl2::Run row;
+    photon::ctrl::Run row;
     row.id = "20260904-090000-00";
     row.startMs = 10;
     row.endMs = 90;
@@ -276,7 +276,7 @@ void testListCatalogMatchesJson() {
     CHECK(!photon::tsdb::videoVptOverlapsRange(root / "20260904-090000-00" / "video.vpt", 80000, 90000));
     if (!listed.empty()) {
         // The listed session is a runs_list row: its binding and its match come from the row.
-        photon::ctrl2::Run row;
+        photon::ctrl::Run row;
         row.id = listed[0].id;
         row.startMs = static_cast<std::int64_t>(listed[0].minMs);
         row.endMs = static_cast<std::int64_t>(listed[0].maxMs);

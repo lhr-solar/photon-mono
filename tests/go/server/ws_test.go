@@ -293,8 +293,8 @@ func TestWSAcceptKey(t *testing.T) {
 func TestV2CatalogClearedSendsEmptyCatalog(t *testing.T) {
 	h := newTestHub(t)
 	h.SetCatalog(loadTestCatalog(t))
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	readMsg(t, conn) // hello_ack
 	readMsg(t, conn) // catalog
 	h.SetCatalog(nil)
@@ -312,15 +312,15 @@ func TestV2CatalogClearedSendsEmptyCatalog(t *testing.T) {
 // Shutdown closes connected clients with 1001 and returns promptly.
 func TestV2StopClosesClients(t *testing.T) {
 	h := newTestHub(t)
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	readMsg(t, conn) // hello_ack
-	ctx, cancel := context.WithTimeout(context.Background(), v2StopTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
 	defer cancel()
 	start := time.Now()
 	go h.closeClients(ctx)
 	expectCloseStatus(t, conn, wsStatusGoingAway)
-	if time.Since(start) > v2StopTimeout {
+	if time.Since(start) > stopTimeout {
 		t.Fatal("clients were not closed within the stop timeout")
 	}
 }

@@ -13,7 +13,7 @@ there behind tiles and video. A client that says acks in its hello sends
 {"type":"ack","seq":N} for the last binary message it handled, and the server
 measures what is still on the way:
 
-  - bytes in flight: binary bytes written and not acked. Over v2FlowWindow, the
+  - bytes in flight: binary bytes written and not acked. Over flowWindow, the
     writer holds tiles and video back (live and control still go), so the backlog
     waits in the server's queues, where the send order and the stall limits work.
   - queueing delay: how long the oldest unacked message has been out, less the
@@ -22,8 +22,8 @@ measures what is still on the way:
 */
 
 const (
-	v2FlowWindow = 256 << 10        // binary bytes in flight before tiles and video wait
-	v2RTTWindow  = 30 * time.Second // how long the shortest round trip is remembered
+	flowWindow = 256 << 10        // binary bytes in flight before tiles and video wait
+	rttWindow  = 30 * time.Second // how long the shortest round trip is remembered
 )
 
 // flowMark is one binary message written: its seq, the bytes written up to and
@@ -89,7 +89,7 @@ func (f *flowState) ack(seq uint32, now time.Time) {
 	last := f.pending[n-1]
 	f.acked = last.end
 	f.pending = f.pending[n:]
-	if rtt := now.Sub(last.at); f.minRTTAt.IsZero() || rtt <= f.minRTT || now.Sub(f.minRTTAt) > v2RTTWindow {
+	if rtt := now.Sub(last.at); f.minRTTAt.IsZero() || rtt <= f.minRTT || now.Sub(f.minRTTAt) > rttWindow {
 		f.minRTT, f.minRTTAt = max(rtt, 0), now
 	}
 	close(f.notify)
@@ -97,11 +97,11 @@ func (f *flowState) ack(seq uint32, now time.Time) {
 }
 
 // held reports whether tiles and video wait: flow control is on and at least
-// v2FlowWindow bytes are in flight.
+// flowWindow bytes are in flight.
 func (f *flowState) held() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.on && f.sent-f.acked >= v2FlowWindow
+	return f.on && f.sent-f.acked >= flowWindow
 }
 
 // inFlight is the binary bytes written and not acked.

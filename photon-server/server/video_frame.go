@@ -14,7 +14,7 @@ const (
 	videoLiveKeyframeFreshMs = 2500
 )
 
-// VideoFrame is one NAL unit of the video stream as the protocol v2 pusher
+// VideoFrame is one NAL unit of the video stream as the client pusher
 // sends it: a timestamp, the NAL flags, and the Annex-B payload.
 type VideoFrame struct {
 	TimestampMs uint64

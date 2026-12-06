@@ -18,27 +18,27 @@ import (
 )
 
 const (
-	v2Protocol     = 2
-	v2ReadLimit    = 64 << 10 // largest message a client may send
-	v2WriteTimeout = 5 * time.Second
-	v2SendQueue    = 64 // control messages queued for a client before it is too slow
-	v2LiveQueue    = 4  // live messages queued for a client; the pusher waits when full
-	v2TileQueue    = 4  // tile pieces queued for a client; the tile sender waits when full
-	v2BulkQueue    = 16 // bulk messages queued for a client (video, later)
-	// v2LiveBurst is how many live messages the writer sends in a row while tile
+	wireProtocol     = 2
+	readLimit        = 64 << 10 // largest message a client may send
+	wireWriteTimeout = 5 * time.Second
+	sendQueue        = 64 // control messages queued for a client before it is too slow
+	liveQueue        = 4  // live messages queued for a client; the pusher waits when full
+	tileQueue        = 4  // tile pieces queued for a client; the tile sender waits when full
+	bulkQueue        = 16 // bulk messages queued for a client (video, later)
+	// liveBurst is how many live messages the writer sends in a row while tile
 	// pieces wait. Then one tile piece goes, so a busy live stream cannot starve
 	// tiles into tileSendStall, and live waits behind at most one tile piece.
-	v2LiveBurst    = 8
-	v2HelloTimeout = 5 * time.Second
-	v2IdleTimeout  = 5 * time.Second // a client silent this long is dropped
-	v2StopTimeout  = 2 * time.Second
+	liveBurst        = 8
+	wireHelloTimeout = 5 * time.Second
+	wireIdleTimeout  = 5 * time.Second // a client silent this long is dropped
+	stopTimeout      = 2 * time.Second
 )
 
-// currentHub is the running protocol v2 hub, for the metadata. It is nil when
-// protocol v2 is not running.
+// currentHub is the running client hub, for the metadata. It is nil when
+// the client listeners are not running.
 var currentHub atomic.Pointer[hub]
 
-// hub is the protocol v2 server: its listeners, the clients past hello, and
+// hub is the client server: its listeners, the clients past hello, and
 // the catalog they are sent.
 type hub struct {
 	gate        *ClientGate
@@ -59,7 +59,7 @@ type hub struct {
 	video       *VideoStore   // the video clients read; nil when there is none
 	videoFrames atomic.Uint64 // video frames queued for clients
 	videoBytes  atomic.Uint64 // payload bytes of those frames
-	videoSkips  atomic.Uint64 // live video skips: a client fell behind or took no piece for v2VideoStall
+	videoSkips  atomic.Uint64 // live video skips: a client fell behind or took no piece for videoStall
 
 	helloTimeout time.Duration
 	idleTimeout  time.Duration
@@ -72,14 +72,14 @@ type hub struct {
 	livePauses   atomic.Uint64 // times live data paused for a client's backed-up link
 
 	mu         sync.Mutex
-	clients    map[*v2Client]struct{} // clients past hello
-	catalog    []byte                 // the current catalog message, or nil
+	clients    map[*wireClient]struct{} // clients past hello
+	catalog    []byte                   // the current catalog message, or nil
 	catalogSHA string
 	cat        *dbc.Catalog // the catalog in use, or nil when decoding is off
 	signals    []tileSignal // the signals of cat in catalog index order
 }
 
-// newHub builds the protocol v2 hub. Its LAN login is the gate's password.
+// newHub builds the client hub. Its LAN login is the gate's password.
 // Cloudflare Access is checked only when both cfg.CFTeam and cfg.CFAud are set.
 // liveRun gives the frame session ID for hello_ack, or "" when there is none; nil
 // means "". ring is the live frame ring the clients read; it must not be nil.
@@ -98,9 +98,9 @@ func newHub(cfg *Config, gate *ClientGate, liveRun func() string, ring *liveRing
 		tiles:        newTileCache(),
 		spans:        runSpans{m: make(map[string]cachedSpan)},
 		tickets:      newExportTickets(),
-		helloTimeout: v2HelloTimeout,
-		idleTimeout:  v2IdleTimeout,
-		clients:      make(map[*v2Client]struct{}),
+		helloTimeout: wireHelloTimeout,
+		idleTimeout:  wireIdleTimeout,
+		clients:      make(map[*wireClient]struct{}),
 	}
 	if h.liveRun == nil {
 		h.liveRun = func() string { return "" }
@@ -163,7 +163,7 @@ func (h *hub) handler(cf bool) http.Handler {
 	return mux
 }
 
-// serveWS runs one protocol v2 connection from upgrade to close: admission, the
+// serveWS runs one client connection from upgrade to close: admission, the
 // login and hello, then messages until the client leaves or goes quiet.
 func (h *hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
 	ip := clientIP(r, h.trustCFIP)
@@ -178,7 +178,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
 		var err error
 		if email, err = h.verifyAccess(r); err != nil {
 			h.authFailures.Add(1)
-			log.Printf("[photon-server] v2 access rejected from %s: %v", ip, err)
+			log.Printf("[photon-server] client access rejected from %s: %v", ip, err)
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -189,13 +189,13 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
 		return // Accept has already answered the request
 	}
 	defer conn.CloseNow()
-	conn.SetReadLimit(v2ReadLimit)
+	conn.SetReadLimit(readLimit)
 
 	user, acks, ok := h.admitHello(r.Context(), conn, ip, email, cf)
 	if !ok {
 		return
 	}
-	c := newV2Client(conn)
+	c := newWireClient(conn)
 	c.hub = h
 	c.user = user
 	if acks {
@@ -234,8 +234,8 @@ func (h *hub) admitHello(ctx context.Context, conn *wsConn, ip, email string, cf
 		h.reject(conn, ip, "hello expected")
 		return "", false, false
 	}
-	if hello.Protocol != v2Protocol {
-		_ = writeV2(conn, encodeV2(v2Error{Type: "error", Code: "protocol", Message: "protocol 2 required"}))
+	if hello.Protocol != wireProtocol {
+		_ = writeText(conn, encodeJSON(wireError{Type: "error", Code: "protocol", Message: "protocol 2 required"}))
 		h.reject(conn, ip, "protocol 2 required")
 		return "", false, false
 	}
@@ -253,14 +253,14 @@ func (h *hub) admitHello(ctx context.Context, conn *wsConn, ip, email string, cf
 // violation 1008 and the reason.
 func (h *hub) reject(conn *wsConn, ip, reason string) {
 	h.authFailures.Add(1)
-	log.Printf("[photon-server] v2 connection from %s closed: %s", ip, reason)
+	log.Printf("[photon-server] client connection from %s closed: %s", ip, reason)
 	_ = conn.Close(wsStatusPolicyViolation, reason)
 }
 
 // register makes c a client past hello. Its hello_ack and then the current
 // catalog, if there is one, are queued under h.mu, so a catalog that changes
 // later cannot overtake them.
-func (h *hub) register(c *v2Client, user string) {
+func (h *hub) register(c *wireClient, user string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// "acks": the server takes ack messages, so a client may send them (flow.go).
@@ -268,9 +268,9 @@ func (h *hub) register(c *v2Client, user string) {
 	if h.video != nil {
 		features = append(features, "video")
 	}
-	c.enqueue(encodeV2(v2HelloAck{
+	c.enqueue(encodeJSON(wireHelloAck{
 		Type:         "hello_ack",
-		Protocol:     v2Protocol,
+		Protocol:     wireProtocol,
 		Server:       "photon-server",
 		User:         user,
 		ServerTimeNS: time.Now().UnixNano(),
@@ -285,7 +285,7 @@ func (h *hub) register(c *v2Client, user string) {
 	h.clients[c] = struct{}{}
 }
 
-func (h *hub) unregister(c *v2Client) {
+func (h *hub) unregister(c *wireClient) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.clients, c)
@@ -297,7 +297,7 @@ func (h *hub) unregister(c *v2Client) {
 // connections that are left.
 func (h *hub) closeClients(ctx context.Context) {
 	h.mu.Lock()
-	clients := make([]*v2Client, 0, len(h.clients))
+	clients := make([]*wireClient, 0, len(h.clients))
 	for c := range h.clients {
 		clients = append(clients, c)
 	}
@@ -317,9 +317,9 @@ func (h *hub) closeClients(ctx context.Context) {
 	}
 }
 
-// v2Client is one connection past hello. From registration on, only its writer
+// wireClient is one connection past hello. From registration on, only its writer
 // goroutine writes to conn; everything else queues on one of the four queues.
-type v2Client struct {
+type wireClient struct {
 	conn    *wsConn
 	hub     *hub          // the hub the client is on; set before its reader starts
 	user    string        // who logged in, as hello_ack names them
@@ -363,14 +363,14 @@ func (m outMsg) release() {
 	}
 }
 
-// newV2Client wraps a connection that has passed hello. Nothing is queued yet.
-func newV2Client(conn *wsConn) *v2Client {
-	return &v2Client{
+// newWireClient wraps a connection that has passed hello. Nothing is queued yet.
+func newWireClient(conn *wsConn) *wireClient {
+	return &wireClient{
 		conn:    conn,
-		control: make(chan outMsg, v2SendQueue),
-		live:    make(chan outMsg, v2LiveQueue),
-		tileQ:   make(chan outMsg, v2TileQueue),
-		bulk:    make(chan outMsg, v2BulkQueue),
+		control: make(chan outMsg, sendQueue),
+		live:    make(chan outMsg, liveQueue),
+		tileQ:   make(chan outMsg, tileQueue),
+		bulk:    make(chan outMsg, bulkQueue),
 		done:    make(chan struct{}),
 		resub:   make(chan struct{}, 1),
 		tiles:   make(map[uint32]*tileRequest),
@@ -379,7 +379,7 @@ func newV2Client(conn *wsConn) *v2Client {
 
 // enqueue queues a text message on the control queue. A client whose queue is
 // full cannot keep up, so it is closed, and nothing waits for that to finish.
-func (c *v2Client) enqueue(msg []byte) {
+func (c *wireClient) enqueue(msg []byte) {
 	if msg == nil {
 		return
 	}
@@ -394,7 +394,7 @@ func (c *v2Client) enqueue(msg []byte) {
 
 // enqueueLive queues a live message, waiting for room in the live queue. It
 // returns false, without queueing, once the client is done.
-func (c *v2Client) enqueueLive(m outMsg) bool {
+func (c *wireClient) enqueueLive(m outMsg) bool {
 	select {
 	case c.live <- m:
 		return true
@@ -404,17 +404,17 @@ func (c *v2Client) enqueueLive(m outMsg) bool {
 }
 
 // enqueueError queues an error message with a code and a readable message.
-func (c *v2Client) enqueueError(code, message string) {
-	c.enqueue(encodeV2(v2Error{Type: "error", Code: code, Message: message}))
+func (c *wireClient) enqueueError(code, message string) {
+	c.enqueue(encodeJSON(wireError{Type: "error", Code: code, Message: message}))
 }
 
 // next returns the message to send next: control first, then live, then tile
-// pieces, then bulk. After v2LiveBurst live messages in a row, a waiting tile piece
-// goes before the next live one. While the client has v2FlowWindow bytes in flight,
+// pieces, then bulk. After liveBurst live messages in a row, a waiting tile piece
+// goes before the next live one. While the client has flowWindow bytes in flight,
 // tile pieces and bulk wait for an ack; control and live still go. It waits while
 // nothing can be sent, and returns false once the client is done. Only the writer
 // calls it.
-func (c *v2Client) next() (outMsg, bool) {
+func (c *wireClient) next() (outMsg, bool) {
 	for {
 		select {
 		case m := <-c.control:
@@ -422,7 +422,7 @@ func (c *v2Client) next() (outMsg, bool) {
 		default:
 		}
 		held := c.flow.held()
-		if !held && c.liveRun >= v2LiveBurst {
+		if !held && c.liveRun >= liveBurst {
 			select {
 			case m := <-c.tileQ:
 				c.liveRun = 0
@@ -477,7 +477,7 @@ func (c *v2Client) next() (outMsg, bool) {
 // connection is gone, so it is closed, which also ends the reads. A pooled buffer
 // is given back once its message is written, or once the writer stops with the
 // message still queued.
-func (c *v2Client) writeLoop() {
+func (c *wireClient) writeLoop() {
 	defer c.releaseQueued()
 	var seq uint32
 	for {
@@ -503,7 +503,7 @@ func (c *v2Client) writeLoop() {
 // releaseQueued gives back the pool buffers of the live, tile and bulk messages
 // still queued. Messages queued after this may keep their buffers; they are then
 // left to the garbage collector.
-func (c *v2Client) releaseQueued() {
+func (c *wireClient) releaseQueued() {
 	for {
 		select {
 		case m := <-c.live:
@@ -520,7 +520,7 @@ func (c *v2Client) releaseQueued() {
 
 // readLoop handles messages from a client past hello until it leaves or sends
 // nothing for idle. Any message, a ping included, counts as activity.
-func (c *v2Client) readLoop(ctx context.Context, idle time.Duration) {
+func (c *wireClient) readLoop(ctx context.Context, idle time.Duration) {
 	for {
 		rctx, cancel := context.WithTimeout(ctx, idle)
 		typ, data, err := c.conn.Read(rctx)
@@ -534,7 +534,7 @@ func (c *v2Client) readLoop(ctx context.Context, idle time.Duration) {
 
 // handle answers one message from a client past hello. Unknown types get an error
 // that says so.
-func (c *v2Client) handle(typ wsMessageType, data []byte) {
+func (c *wireClient) handle(typ wsMessageType, data []byte) {
 	if typ == wsBinary {
 		c.enqueueError("unexpected_binary", "binary messages are not supported yet")
 		return
@@ -549,7 +549,7 @@ func (c *v2Client) handle(typ wsMessageType, data []byte) {
 	}
 	switch msg.Type {
 	case "ping":
-		c.enqueue(encodeV2(v2Pong{Type: "pong", TMS: msg.TMS}))
+		c.enqueue(encodeJSON(wirePong{Type: "pong", TMS: msg.TMS}))
 	case "ack":
 		c.handleAck(data)
 	case "subscribe":
@@ -576,7 +576,7 @@ func (c *v2Client) handle(typ wsMessageType, data []byte) {
 // handleAck takes an ack: the seq of the last binary message the client handled.
 // An ack without a seq is an error; one from a client whose hello did not say acks
 // changes nothing.
-func (c *v2Client) handleAck(data []byte) {
+func (c *wireClient) handleAck(data []byte) {
 	var msg struct {
 		Seq *uint32 `json:"seq"`
 	}
@@ -587,8 +587,8 @@ func (c *v2Client) handleAck(data []byte) {
 	c.flow.ack(*msg.Seq, time.Now())
 }
 
-// v2HelloAck is the reply to a good hello.
-type v2HelloAck struct {
+// wireHelloAck is the reply to a good hello.
+type wireHelloAck struct {
 	Type         string   `json:"type"`
 	Protocol     int      `json:"protocol"`
 	Server       string   `json:"server"`
@@ -600,42 +600,42 @@ type v2HelloAck struct {
 	Features     []string `json:"features"`
 }
 
-// v2Pong echoes the t_ms of a ping exactly as the client sent it.
-type v2Pong struct {
+// wirePong echoes the t_ms of a ping exactly as the client sent it.
+type wirePong struct {
 	Type string          `json:"type"`
 	TMS  json.RawMessage `json:"t_ms"`
 }
 
-// v2Error is an error the client can act on, by its code.
-type v2Error struct {
+// wireError is an error the client can act on, by its code.
+type wireError struct {
 	Type    string `json:"type"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
-// encodeV2 returns v as JSON, or nil after logging why it cannot be encoded.
-func encodeV2(v any) []byte {
+// encodeJSON returns v as JSON, or nil after logging why it cannot be encoded.
+func encodeJSON(v any) []byte {
 	b, err := json.Marshal(v)
 	if err != nil {
-		log.Printf("[photon-server] v2 message not encoded: %v", err)
+		log.Printf("[photon-server] client message not encoded: %v", err)
 		return nil
 	}
 	return b
 }
 
-// writeV2 sends one text message on conn, giving up after v2WriteTimeout.
-func writeV2(conn *wsConn, msg []byte) error {
+// writeText sends one text message on conn, giving up after wireWriteTimeout.
+func writeText(conn *wsConn, msg []byte) error {
 	return writeWS(conn, wsText, msg)
 }
 
-// writeWS sends one message of type typ on conn, giving up after v2WriteTimeout.
+// writeWS sends one message of type typ on conn, giving up after wireWriteTimeout.
 func writeWS(conn *wsConn, typ wsMessageType, msg []byte) error {
-	ctx, cancel := context.WithTimeout(context.Background(), v2WriteTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), wireWriteTimeout)
 	defer cancel()
 	return conn.Write(ctx, typ, msg)
 }
 
-// startClients opens the protocol v2 listeners: the LAN one on cfg.Host:cfg.ClientPort,
+// startClients opens the client listeners: the LAN one on cfg.Host:cfg.ClientPort,
 // and the Cloudflare one on 127.0.0.1:cfg.CFPort when Access is configured. A
 // listener that cannot start is logged and left off. Cancelling ctx ends every
 // connection. The returned stop shuts the listeners and closes the clients.
@@ -644,7 +644,7 @@ func startClients(ctx context.Context, cfg *Config, h *hub) (stop func()) {
 	serve := func(name, addr string, cf bool) {
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
-			log.Printf("[photon-server] v2 %s listener not started on %s: %v", name, addr, err)
+			log.Printf("[photon-server] client %s listener not started on %s: %v", name, addr, err)
 			return
 		}
 		srv := &http.Server{
@@ -659,25 +659,25 @@ func startClients(ctx context.Context, cfg *Config, h *hub) (stop func()) {
 		} else {
 			h.lanListening.Store(true)
 		}
-		log.Printf("[photon-server] v2 %s listening on %s (WebSocket /v2)", name, addr)
+		log.Printf("[photon-server] client %s listening on %s (WebSocket /v2)", name, addr)
 	}
 
 	if cfg.ClientPort != 0 {
 		serve("LAN", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.ClientPort)), false)
 	} else {
-		log.Printf("[photon-server] v2 LAN listener off (-client-port is 0)")
+		log.Printf("[photon-server] client LAN listener off (-client-port is 0)")
 	}
 	switch {
 	case cfg.CFPort == 0:
-		log.Printf("[photon-server] v2 Cloudflare listener off (-cf-port is 0)")
+		log.Printf("[photon-server] client Cloudflare listener off (-cf-port is 0)")
 	case h.verifier == nil:
-		log.Printf("[photon-server] v2 Cloudflare listener off (set -cf-team and -cf-aud)")
+		log.Printf("[photon-server] client Cloudflare listener off (set -cf-team and -cf-aud)")
 	default:
 		serve("Cloudflare", net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.CFPort)), true)
 	}
 
 	return func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), v2StopTimeout)
+		stopCtx, cancel := context.WithTimeout(context.Background(), stopTimeout)
 		defer cancel()
 		for _, srv := range servers {
 			_ = srv.Shutdown(stopCtx)

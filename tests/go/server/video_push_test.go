@@ -44,8 +44,8 @@ func newVideoHub(t *testing.T, store *VideoStore) *hub {
 // helloVideo dials h and completes hello. It returns the connection and the hello_ack.
 func helloVideo(t *testing.T, h *hub) (*wsConn, helloAck) {
 	t.Helper()
-	conn := dialV2(t, serveHub(t, h, false), nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, serveHub(t, h, false), nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
 	if h.catalog != nil {
@@ -109,15 +109,15 @@ func (r *videoReader) sort(typ wsMessageType, data []byte) {
 	if err != nil {
 		r.t.Fatalf("binary message is not a VideoChunk: %v", err)
 	}
-	if ch.Flags&v2VideoFirst != 0 {
+	if ch.Flags&videoFirst != 0 {
 		r.partial = nil // a frame that never ended is dropped, as the protocol says
 	} else if len(r.partial) == 0 {
 		r.t.Fatalf("piece of frame %d came with no first piece before it", ch.Frame)
-	} else if first := r.partial[0]; first.Frame != ch.Frame || first.TMS != ch.TMS || first.Flags&^(v2VideoFirst|v2VideoLast) != ch.Flags&^(v2VideoFirst|v2VideoLast) {
+	} else if first := r.partial[0]; first.Frame != ch.Frame || first.TMS != ch.TMS || first.Flags&^(videoFirst|videoLast) != ch.Flags&^(videoFirst|videoLast) {
 		r.t.Fatalf("piece of frame %d joins frame %d", ch.Frame, first.Frame)
 	}
 	r.partial = append(r.partial, ch)
-	if ch.Flags&v2VideoLast == 0 {
+	if ch.Flags&videoLast == 0 {
 		return
 	}
 	var payload []byte
@@ -128,7 +128,7 @@ func (r *videoReader) sort(typ wsMessageType, data []byte) {
 	r.frames = append(r.frames, videoFrame{
 		TMS:     first.TMS,
 		Frame:   first.Frame,
-		Flags:   first.Flags &^ (v2VideoFirst | v2VideoLast),
+		Flags:   first.Flags &^ (videoFirst | videoLast),
 		Payload: payload,
 	})
 	r.partial = nil
@@ -239,13 +239,13 @@ func TestVideoChunkRoundTrip(t *testing.T) {
 	in := videoChunk{
 		TMS:     1_700_000_000_123,
 		Frame:   0xdeadbeef,
-		Flags:   VideoFlagKeyframe | v2VideoFirst | v2VideoReplay,
+		Flags:   VideoFlagKeyframe | videoFirst | wireVideoReplay,
 		Stream:  3,
 		Payload: []byte{0x00, 0x00, 0x00, 0x01, 0x65, 0x09},
 	}
 	b := encodeVideoChunk(in)
-	h, err := decodeV2Header(b)
-	if err != nil || h.Type != v2MsgVideoChunk || h.Seq != 0 {
+	h, err := decodeHeader(b)
+	if err != nil || h.Type != msgVideoChunk || h.Seq != 0 {
 		t.Fatalf("header %+v err %v, want a VideoChunk with seq 0", h, err)
 	}
 	if got := binary.LittleEndian.Uint64(b[12:20]); got != in.TMS {
@@ -287,10 +287,10 @@ func TestVideoPiecesSplitFrames(t *testing.T) {
 		if len(ch.Payload) > 16<<10 {
 			t.Fatalf("piece %d has %d payload bytes, more than 16 KiB", i, len(ch.Payload))
 		}
-		if first := ch.Flags&v2VideoFirst != 0; first != (i == 0) {
+		if first := ch.Flags&videoFirst != 0; first != (i == 0) {
 			t.Fatalf("piece %d first bit %v", i, first)
 		}
-		if last := ch.Flags&v2VideoLast != 0; last != (i == len(pieces)-1) {
+		if last := ch.Flags&videoLast != 0; last != (i == len(pieces)-1) {
 			t.Fatalf("piece %d last bit %v", i, last)
 		}
 		if ch.Flags&VideoFlagKeyframe == 0 || ch.TMS != 1000 || ch.Frame != 7 {
@@ -314,7 +314,7 @@ func TestVideoPiecesSplitFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if small.Flags&(v2VideoFirst|v2VideoLast) != v2VideoFirst|v2VideoLast {
+	if small.Flags&(videoFirst|videoLast) != videoFirst|videoLast {
 		t.Fatalf("a small frame's only piece has flags %#x, want first and last", small.Flags)
 	}
 }
@@ -338,7 +338,7 @@ func TestVideoLiveStreamsInOrder(t *testing.T) {
 		t.Fatalf("features %v, want video", ack.Features)
 	}
 	r := newVideoReader(t, conn)
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "live"})
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "live"})
 
 	checkFrame(t, "SPS", r.nextFrame(), base, VideoFlagConfig, 0, sps)
 	checkFrame(t, "PPS", r.nextFrame(), base, VideoFlagConfig, 0, pps)
@@ -399,7 +399,7 @@ func TestVideoLiveNeverStartsWithNonKeyframe(t *testing.T) {
 	h := newVideoHub(t, store)
 	conn, _ := helloVideo(t, h)
 	r := newVideoReader(t, conn)
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "live"})
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "live"})
 	// Wait until the stream is running and waiting at the live edge, then store a P
 	// frame while it waits: that frame is read, and must not be sent.
 	r.waitStatus(func(s videoStatusMsg) bool { return s.Mode == "live" })
@@ -425,9 +425,9 @@ func TestVideoReplayFromTime(t *testing.T) {
 	h := newVideoHub(t, store)
 	conn, _ := helloVideo(t, h)
 	r := newVideoReader(t, conn)
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 2500})
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 2500})
 
-	const replayFlags = v2VideoReplay
+	const replayFlags = wireVideoReplay
 	checkFrame(t, "SPS", r.nextFrame(), 2000, VideoFlagConfig|replayFlags, 0, sps)
 	checkFrame(t, "PPS", r.nextFrame(), 2000, VideoFlagConfig|replayFlags, 0, pps)
 	start := -1
@@ -462,12 +462,12 @@ func TestVideoSeekJumpsAndEchoesQID(t *testing.T) {
 	h := newVideoHub(t, store)
 	conn, _ := helloVideo(t, h)
 	r := newVideoReader(t, conn)
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 0})
-	checkFrame(t, "SPS", r.nextFrame(), 0, VideoFlagConfig|v2VideoReplay, 0, sps)
-	checkFrame(t, "PPS", r.nextFrame(), 0, VideoFlagConfig|v2VideoReplay, 0, pps)
-	checkFrame(t, "keyframe at 0", r.nextFrame(), 0, VideoFlagKeyframe|v2VideoReplay, uint32(stored[0].seq), stored[0].data)
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 0})
+	checkFrame(t, "SPS", r.nextFrame(), 0, VideoFlagConfig|wireVideoReplay, 0, sps)
+	checkFrame(t, "PPS", r.nextFrame(), 0, VideoFlagConfig|wireVideoReplay, 0, pps)
+	checkFrame(t, "keyframe at 0", r.nextFrame(), 0, VideoFlagKeyframe|wireVideoReplay, uint32(stored[0].seq), stored[0].data)
 
-	sendV2(t, conn, map[string]any{"type": "video_seek", "qid": 42, "t_ms": 4500})
+	sendJSON(t, conn, map[string]any{"type": "video_seek", "qid": 42, "t_ms": 4500})
 	st := r.waitStatus(func(s videoStatusMsg) bool { return s.QID != nil })
 	if *st.QID != 42 || st.Mode != "replay" {
 		t.Fatalf("status %+v, want mode replay echoing qid 42", st)
@@ -478,11 +478,11 @@ func TestVideoSeekJumpsAndEchoesQID(t *testing.T) {
 	for {
 		f := r.nextFrame()
 		if f.Flags&VideoFlagConfig != 0 && f.TMS == 4000 {
-			checkFrame(t, "SPS after the seek", f, 4000, VideoFlagConfig|v2VideoReplay, 0, sps)
+			checkFrame(t, "SPS after the seek", f, 4000, VideoFlagConfig|wireVideoReplay, 0, sps)
 			break
 		}
 	}
-	checkFrame(t, "PPS after the seek", r.nextFrame(), 4000, VideoFlagConfig|v2VideoReplay, 0, pps)
+	checkFrame(t, "PPS after the seek", r.nextFrame(), 4000, VideoFlagConfig|wireVideoReplay, 0, pps)
 	var key fixtureNAL
 	var next []fixtureNAL
 	for _, f := range stored {
@@ -492,9 +492,9 @@ func TestVideoSeekJumpsAndEchoesQID(t *testing.T) {
 			next = append(next, f)
 		}
 	}
-	checkFrame(t, "keyframe at 4000", r.nextFrame(), 4000, VideoFlagKeyframe|v2VideoReplay, uint32(key.seq), key.data)
+	checkFrame(t, "keyframe at 4000", r.nextFrame(), 4000, VideoFlagKeyframe|wireVideoReplay, uint32(key.seq), key.data)
 	for _, f := range next[:5] {
-		checkFrame(t, "frame after the seek", r.nextFrame(), f.ts, v2VideoReplay, uint32(f.seq), f.data)
+		checkFrame(t, "frame after the seek", r.nextFrame(), f.ts, wireVideoReplay, uint32(f.seq), f.data)
 	}
 }
 
@@ -508,7 +508,7 @@ func TestVideoOffStopsSending(t *testing.T) {
 	h := newVideoHub(t, store)
 	conn, _ := helloVideo(t, h)
 	r := newVideoReader(t, conn)
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "live"})
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "live"})
 	r.nextFrame() // the config NALs and the keyframe, to be sure the stream is running
 	r.nextFrame()
 	r.nextFrame()
@@ -516,7 +516,7 @@ func TestVideoOffStopsSending(t *testing.T) {
 		mustAppend(t, store, bigNAL(1, 8<<10), base+uint64(i)*33)
 	}
 
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "off"})
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "off"})
 	r.waitStatus(func(s videoStatusMsg) bool { return s.Mode == "off" })
 	r.frames, r.partial = nil, nil // frames read before the off status come before it
 	if n := r.pumpUntil(time.Now().Add(300 * time.Millisecond)); n != 0 {
@@ -536,7 +536,7 @@ func TestVideoWithoutStoreHasNoVideo(t *testing.T) {
 		{"type": "video_subscribe", "mode": "live"},
 		{"type": "video_seek", "qid": 1, "t_ms": 5},
 	} {
-		sendV2(t, conn, msg)
+		sendJSON(t, conn, msg)
 		var e struct {
 			Type    string `json:"type"`
 			Code    string `json:"code"`
@@ -562,7 +562,7 @@ func TestVideoBadCommandsGetErrors(t *testing.T) {
 		{map[string]any{"type": "video_subscribe", "mode": "replay"}, "bad_video_subscribe"},
 		{map[string]any{"type": "video_seek", "qid": 1, "t_ms": 5}, "bad_video_seek"},
 	} {
-		sendV2(t, conn, c.msg)
+		sendJSON(t, conn, c.msg)
 		var e struct {
 			Type string `json:"type"`
 			Code string `json:"code"`
@@ -586,14 +586,14 @@ func TestVideoSlowClientDoesNotBlockTelemetry(t *testing.T) {
 	c, peer := pipeClient(t)
 	runLive(c, h)
 	r := newVideoReader(t, peer)
-	sendV2(t, peer, map[string]any{"type": "video_subscribe", "mode": "live"})
+	sendJSON(t, peer, map[string]any{"type": "video_subscribe", "mode": "live"})
 	for i := 1; i <= 100; i++ {
 		mustAppend(t, store, bigNAL(1, 4<<10), base+uint64(i))
 	}
 	waitUntil(t, "the bulk queue to fill", func() bool { return len(c.bulk) == cap(c.bulk) })
 
 	before := len(c.control)
-	sendV2(t, peer, map[string]any{"type": "ping", "t_ms": 7})
+	sendJSON(t, peer, map[string]any{"type": "ping", "t_ms": 7})
 	waitUntil(t, "the pong to be queued", func() bool { return len(c.control) > before })
 
 	videoBefore := r.binaries
@@ -612,7 +612,7 @@ func TestVideoSlowClientDoesNotBlockTelemetry(t *testing.T) {
 	}
 }
 
-// A client that takes no piece for v2VideoStall is skipped: its queued video is
+// A client that takes no piece for videoStall is skipped: its queued video is
 // dropped and counted, and the stream restarts with the config NALs and the newest
 // keyframe, which is stored while the client is stalled.
 func TestVideoLiveSkipsToKeyframeWhenClientStalls(t *testing.T) {
@@ -627,7 +627,7 @@ func TestVideoLiveSkipsToKeyframeWhenClientStalls(t *testing.T) {
 	c, peer := pipeClient(t)
 	runLive(c, h)
 	r := newVideoReader(t, peer)
-	sendV2(t, peer, map[string]any{"type": "video_subscribe", "mode": "live"})
+	sendJSON(t, peer, map[string]any{"type": "video_subscribe", "mode": "live"})
 	for i := 1; i <= 40; i++ {
 		mustAppend(t, store, bigNAL(1, 4<<10), base+uint64(i))
 	}
@@ -674,7 +674,7 @@ func TestVideoReplayFromAHoleWaitsForTheVideoAfterIt(t *testing.T) {
 	h := newVideoHub(t, store)
 	conn, _ := helloVideo(t, h)
 	r := newVideoReader(t, conn)
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 300_000})
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 300_000})
 
 	st := r.waitStatus(func(s videoStatusMsg) bool { return s.Gap != nil })
 	if st.Gap.FromMS != 1000 || st.Gap.ToMS != after || st.Gap.Reason != "none" {
@@ -721,7 +721,7 @@ func TestVideoReplayFromAHoleWhereTheCameraResumesWithPFrames(t *testing.T) {
 	h := newVideoHub(t, store)
 	conn, _ := helloVideo(t, h)
 	r := newVideoReader(t, conn)
-	sendV2(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 300_000})
+	sendJSON(t, conn, map[string]any{"type": "video_subscribe", "mode": "replay", "from_ms": 300_000})
 	st := r.waitStatus(func(s videoStatusMsg) bool { return s.Gap != nil })
 	if st.Gap.FromMS != 1000 || st.Gap.ToMS != back {
 		t.Fatalf("gap %+v, want 1000 to %d", *st.Gap, back)

@@ -1,11 +1,11 @@
 #pragma once
 
-#include "photon/control_v2.hpp"
-#include "photon/protocol_v2.hpp"
+#include "photon/control.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/arena.hpp"
 #include "photon_ui/history_io.hpp"
 #include "photon_ui/tile_queue.hpp"
-#include "photon_ui/video_v2.hpp"
+#include "photon_ui/video_stream.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -24,7 +24,7 @@ namespace photon::ui {
 
 class AnalysisRuntime;
 
-// Protocol v2 client: one WebSocket to the server's /v2. The server decodes
+// The protocol client: one WebSocket to the server's /v2. The server decodes
 // everything; this client only subscribes to catalog signal indexes (client id
 // minus one) and reads decoded values.
 class Client : public HistoryIO {
@@ -45,7 +45,7 @@ public:
     // until setToken is called.
     bool loginRefused() const { return loginRefused_; }
 
-    bool send(const ctrl2::Message& msg);
+    bool send(const ctrl::Message& msg);
 
     // Live interest. Ids are client ids (catalog index + 1); 0 is ignored. The
     // subscribe message carries the whole set, sent at most once per tick. The
@@ -134,22 +134,22 @@ private:
 
     void attachCallbacks();
     void scheduleReconnect(double nowMs);
-    void applyHelloAck(const ctrl2::HelloAck& ack);
-    void applyCatalog(const ctrl2::Catalog& catalog);
+    void applyHelloAck(const ctrl::HelloAck& ack);
+    void applyCatalog(const ctrl::Catalog& catalog);
     void applyLiveSamples(std::span<const std::uint8_t> bytes);
     void flushSubscribe();
     void sendPing(double nowMs);
     void sendAck(double nowMs);
-    void applyLiveRate(const ctrl2::LiveRate& rate);
+    void applyLiveRate(const ctrl::LiveRate& rate);
     void pumpTiles();
-    void routeTilePiece(const proto2::TilePiece& piece);
+    void routeTilePiece(const proto::TilePiece& piece);
     void handleTileError(std::uint32_t qid, const std::string& message);
     void finishTile(std::uint32_t qid);
     TileCache* cacheFor(std::uint32_t qid);
-    void applyRuns(std::vector<ctrl2::Run> runs);
+    void applyRuns(std::vector<ctrl::Run> runs);
     void pumpVideo(double nowMs);
     void handleVideoChunk(std::span<const std::uint8_t> bytes);
-    void applyVideoStatus(const ctrl2::VideoStatus& status);
+    void applyVideoStatus(const ctrl::VideoStatus& status);
     void resetVideo();
 };
 

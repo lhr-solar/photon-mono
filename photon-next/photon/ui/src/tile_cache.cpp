@@ -635,7 +635,7 @@ void TileCache::complete(std::uint32_t qid) {
     evictIfNeeded();
 }
 
-bool TileCache::ingestPiece(const proto2::TilePiece& p) {
+bool TileCache::ingestPiece(const proto::TilePiece& p) {
     const auto it = inflight_.find(p.qid);
     if (it == inflight_.end()) {
         return false;
@@ -675,8 +675,8 @@ bool TileCache::ingestPiece(const proto2::TilePiece& p) {
     }
     f.t.insert(f.t.end(), p.tMs.begin(), p.tMs.end());
     f.filled += static_cast<std::uint32_t>(n);
-    f.sealed = f.sealed || (p.flags & proto2::kTileSealed) != 0;
-    if ((p.flags & proto2::kTileLast) != 0) {
+    f.sealed = f.sealed || (p.flags & proto::kTileSealed) != 0;
+    if ((p.flags & proto::kTileLast) != 0) {
         complete(p.qid);
     }
     return true;

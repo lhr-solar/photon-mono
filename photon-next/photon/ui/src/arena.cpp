@@ -196,7 +196,7 @@ void ClientArena::ingestTelemetry(std::span<const TelemetryBlock> blocks) {
         }
         // A ring only takes samples newer than its newest one, so it stays in time
         // order (plots and interpolation rely on that). What that drops, and why it is
-        // safe (protocol-v2 LiveSamples):
+        // safe (protocol.md, LiveSamples):
         //   - repeated times: the server sends one signal's samples at strictly
         //     increasing times, 1 us apart when the car stamped several in one ms
         //     (BPS cell taps), so a real reading never repeats a time;
@@ -284,7 +284,7 @@ void ClientArena::setLiveCursor(std::uint64_t serverNowMs) {
     setPreviewCursor(0, false);
 }
 
-CatalogChange ClientArena::applyCatalog(const ctrl2::Catalog& catalog) {
+CatalogChange ClientArena::applyCatalog(const ctrl::Catalog& catalog) {
     CatalogTable table = buildCatalogTable(catalog);
     CatalogChange change;
     change.serverCount = table.serverCount;
@@ -444,7 +444,7 @@ void ClientArena::pushVideoFrame(const AssembledFrame& frame) {
     ++video.frames;
     video.replay = isReplayChunk(frame.flags);
     video.gap.reset();
-    if ((frame.flags & proto2::kVideoConfig) == 0) {
+    if ((frame.flags & proto::kVideoConfig) == 0) {
         if (video.fpsStartMs == 0.0) {
             video.fpsStartMs = tickMs_;
         }
@@ -465,7 +465,7 @@ std::deque<VideoEvent> ClientArena::takeVideoEvents() {
     return out;
 }
 
-void ClientArena::applyVideoStatus(const ctrl2::VideoStatus& status) {
+void ClientArena::applyVideoStatus(const ctrl::VideoStatus& status) {
     video.mode = status.mode;
     video.tMs = status.tMs < 0 ? 0 : static_cast<std::uint64_t>(status.tMs);
     video.clock = status.clock;
@@ -487,7 +487,7 @@ void ClientArena::refreshMappedCells() {
     }
 }
 
-void ClientArena::pinRun(const ctrl2::Run& run) {
+void ClientArena::pinRun(const ctrl::Run& run) {
     const auto start = run.startMs > 0 ? static_cast<std::uint64_t>(run.startMs) : std::uint64_t{0};
     auto end = run.endMs > 0 ? static_cast<std::uint64_t>(run.endMs) : std::uint64_t{0};
     if (end == 0 || end < start) {

@@ -1,4 +1,4 @@
-#include "photon/protocol_v2.hpp"
+#include "photon/protocol.hpp"
 #include "test_harness.hpp"
 
 #include <cmath>
@@ -8,7 +8,7 @@
 #include <span>
 #include <vector>
 
-namespace p2 = photon::proto2;
+namespace proto = photon::proto;
 
 namespace {
 
@@ -19,8 +19,8 @@ constexpr std::int64_t kMinI64 = std::numeric_limits<std::int64_t>::min();
 constexpr std::int64_t kMaxI64 = std::numeric_limits<std::int64_t>::max();
 constexpr std::uint32_t kMaxU32 = std::numeric_limits<std::uint32_t>::max();
 
-p2::LiveSamples sampleLive() {
-    p2::LiveSamples m;
+proto::LiveSamples sampleLive() {
+    proto::LiveSamples m;
     m.baseNs = kMinI64;
     m.records = {
         {0u, 0u, 0.0},
@@ -30,19 +30,19 @@ p2::LiveSamples sampleLive() {
     return m;
 }
 
-p2::Gap sampleGap() {
-    p2::Gap m;
+proto::Gap sampleGap() {
+    proto::Gap m;
     m.fromNs = 1'800'000'000'000'000'000;
     m.toNs = kMaxI64;
     return m;
 }
 
-p2::TilePiece sampleTileLevel0() {
-    p2::TilePiece p;
+proto::TilePiece sampleTileLevel0() {
+    proto::TilePiece p;
     p.qid = kMaxU32;
     p.signal = 7;
     p.level = 0;
-    p.flags = static_cast<std::uint8_t>(p2::kTileSealed | p2::kTileLast);
+    p.flags = static_cast<std::uint8_t>(proto::kTileSealed | proto::kTileLast);
     p.index = -123456789012345;
     p.offset = 4000;
     p.n = 3;
@@ -51,8 +51,8 @@ p2::TilePiece sampleTileLevel0() {
     return p;
 }
 
-p2::TilePiece sampleTileLevel2() {
-    p2::TilePiece p;
+proto::TilePiece sampleTileLevel2() {
+    proto::TilePiece p;
     p.qid = 9;
     p.signal = 3;
     p.level = 2;
@@ -67,11 +67,11 @@ p2::TilePiece sampleTileLevel2() {
     return p;
 }
 
-p2::VideoChunk sampleVideo() {
-    p2::VideoChunk c;
+proto::VideoChunk sampleVideo() {
+    proto::VideoChunk c;
     c.tMs = std::numeric_limits<std::uint64_t>::max();
     c.frame = kMaxU32;
-    c.flags = static_cast<std::uint8_t>(p2::kVideoKeyframe | p2::kVideoFirst | p2::kVideoLast);
+    c.flags = static_cast<std::uint8_t>(proto::kVideoKeyframe | proto::kVideoFirst | proto::kVideoLast);
     c.stream = 255;
     for (std::size_t i = 0; i < 256; ++i) {
         c.payload.push_back(static_cast<std::uint8_t>(i));
@@ -93,9 +93,9 @@ void expectPrefixesRejected(const Bytes& frame, Decode decodeOk) {
 }
 
 void testHeaderFields() {
-    const Bytes frame = p2::encodeGap(sampleGap(), 0x11223344u);
+    const Bytes frame = proto::encodeGap(sampleGap(), 0x11223344u);
     CHECK(frame.size() == 28);
-    const auto decoded = p2::decodeFrame(frame);
+    const auto decoded = proto::decodeFrame(frame);
     CHECK(decoded.has_value());
     if (!decoded) {
         return;
@@ -113,10 +113,10 @@ void testHeaderFields() {
 }
 
 void testLiveSamplesRoundTrip() {
-    const p2::LiveSamples msg = sampleLive();
-    const Bytes frame = p2::encodeLiveSamples(msg, 42);
+    const proto::LiveSamples msg = sampleLive();
+    const Bytes frame = proto::encodeLiveSamples(msg, 42);
     CHECK(frame.size() == 12 + 12 + 3 * 16);
-    const auto back = p2::decodeLiveSamples(frame);
+    const auto back = proto::decodeLiveSamples(frame);
     CHECK(back.has_value());
     if (!back) {
         return;
@@ -133,18 +133,18 @@ void testLiveSamplesRoundTrip() {
     CHECK(back->records[2].dtUs == 1000);
     CHECK(back->records[2].signal == 17);
 
-    const auto header = p2::decodeFrame(frame);
+    const auto header = proto::decodeFrame(frame);
     CHECK(header.has_value());
     CHECK(header->header.type == 0x20);
     CHECK(header->header.seq == 42);
 }
 
 void testLiveSamplesEmptyAndBaseExtremes() {
-    p2::LiveSamples msg;
+    proto::LiveSamples msg;
     msg.baseNs = kMaxI64;
-    const Bytes frame = p2::encodeLiveSamples(msg);
+    const Bytes frame = proto::encodeLiveSamples(msg);
     CHECK(frame.size() == 24);
-    const auto back = p2::decodeLiveSamples(frame);
+    const auto back = proto::decodeLiveSamples(frame);
     CHECK(back.has_value());
     if (back) {
         CHECK(back->baseNs == kMaxI64);
@@ -153,20 +153,20 @@ void testLiveSamplesEmptyAndBaseExtremes() {
 }
 
 void testGapRoundTrip() {
-    const p2::Gap msg = sampleGap();
-    const Bytes frame = p2::encodeGap(msg);
+    const proto::Gap msg = sampleGap();
+    const Bytes frame = proto::encodeGap(msg);
     CHECK(frame.size() == 28);
-    const auto back = p2::decodeGap(frame);
+    const auto back = proto::decodeGap(frame);
     CHECK(back.has_value());
     if (back) {
         CHECK(back->fromNs == 1'800'000'000'000'000'000);
         CHECK(back->toNs == kMaxI64);
     }
 
-    p2::Gap low;
+    proto::Gap low;
     low.fromNs = kMinI64;
     low.toNs = 1'800'000'000'123;
-    const auto lowBack = p2::decodeGap(p2::encodeGap(low));
+    const auto lowBack = proto::decodeGap(proto::encodeGap(low));
     CHECK(lowBack.has_value());
     if (lowBack) {
         CHECK(lowBack->fromNs == kMinI64);
@@ -175,10 +175,10 @@ void testGapRoundTrip() {
 }
 
 void testTileLevel0RoundTrip() {
-    const p2::TilePiece piece = sampleTileLevel0();
-    const Bytes frame = p2::encodeTile(piece, 5);
+    const proto::TilePiece piece = sampleTileLevel0();
+    const Bytes frame = proto::encodeTile(piece, 5);
     CHECK(frame.size() == 12 + 28 + 2 * 8 * 3);
-    const auto back = p2::decodeTile(frame);
+    const auto back = proto::decodeTile(frame);
     CHECK(back.has_value());
     if (!back) {
         return;
@@ -186,7 +186,7 @@ void testTileLevel0RoundTrip() {
     CHECK(back->qid == kMaxU32);
     CHECK(back->signal == 7);
     CHECK(back->level == 0);
-    CHECK(back->flags == (p2::kTileSealed | p2::kTileLast));
+    CHECK(back->flags == (proto::kTileSealed | proto::kTileLast));
     CHECK(back->index == -123456789012345);
     CHECK(back->offset == 4000);
     CHECK(back->n == 3);
@@ -198,10 +198,10 @@ void testTileLevel0RoundTrip() {
 }
 
 void testTileLevelAboveZeroRoundTrip() {
-    const p2::TilePiece piece = sampleTileLevel2();
-    const Bytes frame = p2::encodeTile(piece);
+    const proto::TilePiece piece = sampleTileLevel2();
+    const Bytes frame = proto::encodeTile(piece);
     CHECK(frame.size() == 12 + 28 + 4 * 8 * 2);
-    const auto back = p2::decodeTile(frame);
+    const auto back = proto::decodeTile(frame);
     CHECK(back.has_value());
     if (!back) {
         return;
@@ -217,12 +217,12 @@ void testTileLevelAboveZeroRoundTrip() {
 }
 
 void testTileIndexExtremes() {
-    p2::TilePiece piece = sampleTileLevel0();
+    proto::TilePiece piece = sampleTileLevel0();
     piece.index = kMinI64;
     piece.n = 0;
     piece.tMs.clear();
     piece.value.clear();
-    const auto back = p2::decodeTile(p2::encodeTile(piece));
+    const auto back = proto::decodeTile(proto::encodeTile(piece));
     CHECK(back.has_value());
     if (back) {
         CHECK(back->index == kMinI64);
@@ -233,9 +233,9 @@ void testTileIndexExtremes() {
 
 void testTileShortArraysArePadded() {
     // encodeTile writes n = tMs.size() values per array; a short array is padded.
-    p2::TilePiece piece = sampleTileLevel0();
+    proto::TilePiece piece = sampleTileLevel0();
     piece.value = {9.0};
-    const auto back = p2::decodeTile(p2::encodeTile(piece));
+    const auto back = proto::decodeTile(proto::encodeTile(piece));
     CHECK(back.has_value());
     if (back) {
         CHECK(back->n == 3);
@@ -247,25 +247,25 @@ void testTileShortArraysArePadded() {
 }
 
 void testVideoChunkRoundTrip() {
-    const p2::VideoChunk chunk = sampleVideo();
-    const Bytes frame = p2::encodeVideoChunk(chunk, 3);
+    const proto::VideoChunk chunk = sampleVideo();
+    const Bytes frame = proto::encodeVideoChunk(chunk, 3);
     CHECK(frame.size() == 12 + 16 + 256);
     CHECK(frame[26] == 0);  // reserved bytes are written as zero
     CHECK(frame[27] == 0);
-    const auto back = p2::decodeVideoChunk(frame);
+    const auto back = proto::decodeVideoChunk(frame);
     CHECK(back.has_value());
     if (!back) {
         return;
     }
     CHECK(back->tMs == std::numeric_limits<std::uint64_t>::max());
     CHECK(back->frame == kMaxU32);
-    CHECK(back->flags == (p2::kVideoKeyframe | p2::kVideoFirst | p2::kVideoLast));
+    CHECK(back->flags == (proto::kVideoKeyframe | proto::kVideoFirst | proto::kVideoLast));
     CHECK(back->stream == 255);
     CHECK(back->payload == chunk.payload);
 
-    p2::VideoChunk empty;
+    proto::VideoChunk empty;
     empty.tMs = 1;
-    const auto emptyBack = p2::decodeVideoChunk(p2::encodeVideoChunk(empty));
+    const auto emptyBack = proto::decodeVideoChunk(proto::encodeVideoChunk(empty));
     CHECK(emptyBack.has_value());
     if (emptyBack) {
         CHECK(emptyBack->payload.empty());
@@ -282,11 +282,11 @@ void testHandBuiltGap() {
         0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,  // from_ns
         0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11,  // to_ns
     };
-    p2::Gap gap;
+    proto::Gap gap;
     gap.fromNs = 0x0102030405060708;
     gap.toNs = 0x1112131415161718;
-    CHECK(p2::encodeGap(gap, 7) == expected);
-    const auto back = p2::decodeGap(expected);
+    CHECK(proto::encodeGap(gap, 7) == expected);
+    const auto back = proto::decodeGap(expected);
     CHECK(back.has_value());
     if (back) {
         CHECK(back->fromNs == 0x0102030405060708);
@@ -307,11 +307,11 @@ void testHandBuiltLiveSamples() {
         0x03, 0x00, 0x00, 0x00,                          // signal
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f,  // value 1.0
     };
-    p2::LiveSamples msg;
+    proto::LiveSamples msg;
     msg.baseNs = 1;
     msg.records = {{2u, 3u, 1.0}};
-    CHECK(p2::encodeLiveSamples(msg) == expected);
-    const auto back = p2::decodeLiveSamples(expected);
+    CHECK(proto::encodeLiveSamples(msg) == expected);
+    const auto back = proto::decodeLiveSamples(expected);
     CHECK(back.has_value());
     if (back) {
         CHECK(back->records.size() == 1);
@@ -337,7 +337,7 @@ void testHandBuiltTile() {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f,  // t_ms 1.0
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40,  // value 2.0
     };
-    p2::TilePiece piece;
+    proto::TilePiece piece;
     piece.qid = 1;
     piece.signal = 2;
     piece.level = 0;
@@ -346,8 +346,8 @@ void testHandBuiltTile() {
     piece.offset = 5;
     piece.tMs = {1.0};
     piece.value = {2.0};
-    CHECK(p2::encodeTile(piece) == expected);
-    const auto back = p2::decodeTile(expected);
+    CHECK(proto::encodeTile(piece) == expected);
+    const auto back = proto::decodeTile(expected);
     CHECK(back.has_value());
     if (back) {
         CHECK(back->index == -1);
@@ -358,110 +358,110 @@ void testHandBuiltTile() {
 }
 
 void testEveryPrefixRejected() {
-    expectPrefixesRejected(p2::encodeLiveSamples(sampleLive()), [](Span b) { return p2::decodeLiveSamples(b).has_value(); });
-    expectPrefixesRejected(p2::encodeGap(sampleGap()), [](Span b) { return p2::decodeGap(b).has_value(); });
-    expectPrefixesRejected(p2::encodeTile(sampleTileLevel0()), [](Span b) { return p2::decodeTile(b).has_value(); });
-    expectPrefixesRejected(p2::encodeTile(sampleTileLevel2()), [](Span b) { return p2::decodeTile(b).has_value(); });
-    expectPrefixesRejected(p2::encodeVideoChunk(sampleVideo()), [](Span b) { return p2::decodeVideoChunk(b).has_value(); });
-    expectPrefixesRejected(p2::encodeGap(sampleGap()), [](Span b) { return p2::decodeFrame(b).has_value(); });
+    expectPrefixesRejected(proto::encodeLiveSamples(sampleLive()), [](Span b) { return proto::decodeLiveSamples(b).has_value(); });
+    expectPrefixesRejected(proto::encodeGap(sampleGap()), [](Span b) { return proto::decodeGap(b).has_value(); });
+    expectPrefixesRejected(proto::encodeTile(sampleTileLevel0()), [](Span b) { return proto::decodeTile(b).has_value(); });
+    expectPrefixesRejected(proto::encodeTile(sampleTileLevel2()), [](Span b) { return proto::decodeTile(b).has_value(); });
+    expectPrefixesRejected(proto::encodeVideoChunk(sampleVideo()), [](Span b) { return proto::decodeVideoChunk(b).has_value(); });
+    expectPrefixesRejected(proto::encodeGap(sampleGap()), [](Span b) { return proto::decodeFrame(b).has_value(); });
 }
 
 void testWrongTypeRejected() {
-    const Bytes live = p2::encodeLiveSamples(sampleLive());
-    const Bytes gap = p2::encodeGap(sampleGap());
-    const Bytes tile = p2::encodeTile(sampleTileLevel0());
-    const Bytes video = p2::encodeVideoChunk(sampleVideo());
+    const Bytes live = proto::encodeLiveSamples(sampleLive());
+    const Bytes gap = proto::encodeGap(sampleGap());
+    const Bytes tile = proto::encodeTile(sampleTileLevel0());
+    const Bytes video = proto::encodeVideoChunk(sampleVideo());
 
-    CHECK(p2::decodeLiveSamples(live).has_value());
-    CHECK(!p2::decodeLiveSamples(gap).has_value());
-    CHECK(!p2::decodeLiveSamples(tile).has_value());
-    CHECK(!p2::decodeLiveSamples(video).has_value());
+    CHECK(proto::decodeLiveSamples(live).has_value());
+    CHECK(!proto::decodeLiveSamples(gap).has_value());
+    CHECK(!proto::decodeLiveSamples(tile).has_value());
+    CHECK(!proto::decodeLiveSamples(video).has_value());
 
-    CHECK(!p2::decodeGap(live).has_value());
-    CHECK(p2::decodeGap(gap).has_value());
-    CHECK(!p2::decodeGap(tile).has_value());
-    CHECK(!p2::decodeGap(video).has_value());
+    CHECK(!proto::decodeGap(live).has_value());
+    CHECK(proto::decodeGap(gap).has_value());
+    CHECK(!proto::decodeGap(tile).has_value());
+    CHECK(!proto::decodeGap(video).has_value());
 
-    CHECK(!p2::decodeTile(live).has_value());
-    CHECK(!p2::decodeTile(gap).has_value());
-    CHECK(p2::decodeTile(tile).has_value());
-    CHECK(!p2::decodeTile(video).has_value());
+    CHECK(!proto::decodeTile(live).has_value());
+    CHECK(!proto::decodeTile(gap).has_value());
+    CHECK(proto::decodeTile(tile).has_value());
+    CHECK(!proto::decodeTile(video).has_value());
 
-    CHECK(!p2::decodeVideoChunk(live).has_value());
-    CHECK(!p2::decodeVideoChunk(gap).has_value());
-    CHECK(!p2::decodeVideoChunk(tile).has_value());
-    CHECK(p2::decodeVideoChunk(video).has_value());
+    CHECK(!proto::decodeVideoChunk(live).has_value());
+    CHECK(!proto::decodeVideoChunk(gap).has_value());
+    CHECK(!proto::decodeVideoChunk(tile).has_value());
+    CHECK(proto::decodeVideoChunk(video).has_value());
 }
 
 void testBadMagicVersionAndLength() {
-    const Bytes good = p2::encodeGap(sampleGap());
+    const Bytes good = proto::encodeGap(sampleGap());
 
     Bytes b = good;
     b[0] = 0x51;
-    CHECK(!p2::decodeFrame(b).has_value());
-    CHECK(!p2::decodeGap(b).has_value());
+    CHECK(!proto::decodeFrame(b).has_value());
+    CHECK(!proto::decodeGap(b).has_value());
 
     b = good;
     b[1] = 0x33;
-    CHECK(!p2::decodeFrame(b).has_value());
+    CHECK(!proto::decodeFrame(b).has_value());
 
     b = good;
     b[2] = 1;
-    CHECK(!p2::decodeFrame(b).has_value());
-    CHECK(!p2::decodeGap(b).has_value());
+    CHECK(!proto::decodeFrame(b).has_value());
+    CHECK(!proto::decodeGap(b).has_value());
 
     b = good;
     b[2] = 3;
-    CHECK(!p2::decodeFrame(b).has_value());
+    CHECK(!proto::decodeFrame(b).has_value());
 
     b = good;
     b[8] = 15;  // len 15 with 16 payload bytes
-    CHECK(!p2::decodeFrame(b).has_value());
-    CHECK(!p2::decodeGap(b).has_value());
+    CHECK(!proto::decodeFrame(b).has_value());
+    CHECK(!proto::decodeGap(b).has_value());
 
     b = good;
     b[8] = 17;
-    CHECK(!p2::decodeFrame(b).has_value());
+    CHECK(!proto::decodeFrame(b).has_value());
 
     b = good;
     b.push_back(0);  // one byte past the header's len
-    CHECK(!p2::decodeFrame(b).has_value());
-    CHECK(!p2::decodeGap(b).has_value());
+    CHECK(!proto::decodeFrame(b).has_value());
+    CHECK(!proto::decodeGap(b).has_value());
 
     // A len of 2^32 - 1 must not wrap the size check.
     const Bytes huge = {0x50, 0x32, 0x02, 0x21, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff};
-    CHECK(!p2::decodeFrame(huge).has_value());
-    CHECK(!p2::decodeGap(huge).has_value());
-    CHECK(!p2::decodeFrame(Bytes{}).has_value());
+    CHECK(!proto::decodeFrame(huge).has_value());
+    CHECK(!proto::decodeGap(huge).has_value());
+    CHECK(!proto::decodeFrame(Bytes{}).has_value());
 }
 
 void testLiveSamplesCountMismatch() {
-    p2::LiveSamples msg;
+    proto::LiveSamples msg;
     msg.baseNs = 5;
     msg.records = {{1u, 1u, 1.0}, {2u, 2u, 2.0}};
-    const Bytes good = p2::encodeLiveSamples(msg);
-    CHECK(p2::decodeLiveSamples(good).has_value());
+    const Bytes good = proto::encodeLiveSamples(msg);
+    CHECK(proto::decodeLiveSamples(good).has_value());
 
     Bytes b = good;  // count is at offset 20
     b[20] = 3;
-    CHECK(p2::decodeFrame(b).has_value());
-    CHECK(!p2::decodeLiveSamples(b).has_value());
+    CHECK(proto::decodeFrame(b).has_value());
+    CHECK(!proto::decodeLiveSamples(b).has_value());
 
     b = good;
     b[20] = 1;
-    CHECK(!p2::decodeLiveSamples(b).has_value());
+    CHECK(!proto::decodeLiveSamples(b).has_value());
 
     b = good;
     b[20] = 0;
-    CHECK(!p2::decodeLiveSamples(b).has_value());
+    CHECK(!proto::decodeLiveSamples(b).has_value());
 }
 
 void testLiveSamplesReservedIgnored() {
-    const Bytes good = p2::encodeLiveSamples(sampleLive());
+    const Bytes good = proto::encodeLiveSamples(sampleLive());
     Bytes b = good;
     b[22] = 0xee;
     b[23] = 0xdd;
-    const auto back = p2::decodeLiveSamples(b);
+    const auto back = proto::decodeLiveSamples(b);
     CHECK(back.has_value());
     if (back) {
         CHECK(back->records.size() == 3);
@@ -470,41 +470,41 @@ void testLiveSamplesReservedIgnored() {
 }
 
 void testTileNMismatch() {
-    const Bytes good = p2::encodeTile(sampleTileLevel0());
-    CHECK(p2::decodeTile(good).has_value());
+    const Bytes good = proto::encodeTile(sampleTileLevel0());
+    CHECK(proto::decodeTile(good).has_value());
 
     Bytes b = good;  // n is at offset 36
     b[36] = 4;
-    CHECK(p2::decodeFrame(b).has_value());
-    CHECK(!p2::decodeTile(b).has_value());
+    CHECK(proto::decodeFrame(b).has_value());
+    CHECK(!proto::decodeTile(b).has_value());
 
     b = good;
     b[36] = 2;
-    CHECK(!p2::decodeTile(b).has_value());
+    CHECK(!proto::decodeTile(b).has_value());
 
     // A level-above-0 frame has four arrays; the same bytes as level 0 do not fit it.
     b = good;
     b[20] = 1;  // level
-    CHECK(!p2::decodeTile(b).has_value());
+    CHECK(!proto::decodeTile(b).has_value());
 }
 
 void testTileAbove64KiBRejected() {
-    p2::TilePiece piece;
+    proto::TilePiece piece;
     piece.level = 0;
     piece.tMs.assign(4096, 1.0);
     piece.value.assign(4096, 2.0);
-    CHECK(!p2::decodeTile(p2::encodeTile(piece)).has_value());
+    CHECK(!proto::decodeTile(proto::encodeTile(piece)).has_value());
 
     piece.tMs.resize(4090);
     piece.value.resize(4090);
-    CHECK(p2::decodeTile(p2::encodeTile(piece)).has_value());
+    CHECK(proto::decodeTile(proto::encodeTile(piece)).has_value());
 }
 
 void testTileReservedIgnored() {
-    Bytes b = p2::encodeTile(sampleTileLevel0());
+    Bytes b = proto::encodeTile(sampleTileLevel0());
     b[22] = 0xab;
     b[23] = 0xcd;
-    const auto back = p2::decodeTile(b);
+    const auto back = proto::decodeTile(b);
     CHECK(back.has_value());
     if (back) {
         CHECK(back->tMs.size() == 3);
@@ -513,21 +513,21 @@ void testTileReservedIgnored() {
 }
 
 void testVideoChunkLimit() {
-    p2::VideoChunk chunk;
-    chunk.payload.assign(p2::kVideoChunkMax + 1, std::uint8_t{0xab});
-    CHECK(!p2::decodeVideoChunk(p2::encodeVideoChunk(chunk)).has_value());
+    proto::VideoChunk chunk;
+    chunk.payload.assign(proto::kVideoChunkMax + 1, std::uint8_t{0xab});
+    CHECK(!proto::decodeVideoChunk(proto::encodeVideoChunk(chunk)).has_value());
 
-    chunk.payload.assign(p2::kVideoChunkMax, std::uint8_t{0xab});
-    const auto back = p2::decodeVideoChunk(p2::encodeVideoChunk(chunk));
+    chunk.payload.assign(proto::kVideoChunkMax, std::uint8_t{0xab});
+    const auto back = proto::decodeVideoChunk(proto::encodeVideoChunk(chunk));
     CHECK(back.has_value());
     if (back) {
-        CHECK(back->payload.size() == p2::kVideoChunkMax);
+        CHECK(back->payload.size() == proto::kVideoChunkMax);
     }
 }
 
 }  // namespace
 
-void runProtocolV2Tests() {
+void runProtocolTests() {
     testHeaderFields();
     testLiveSamplesRoundTrip();
     testLiveSamplesEmptyAndBaseExtremes();

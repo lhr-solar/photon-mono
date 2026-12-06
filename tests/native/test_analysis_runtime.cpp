@@ -1,5 +1,5 @@
-#include "photon/control_v2.hpp"
-#include "photon/protocol_v2.hpp"
+#include "photon/control.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/analysis_runtime.hpp"
 #include "photon_ui/history_io.hpp"
 #include "photon_ui/tile_cache.hpp"
@@ -21,13 +21,13 @@ using photon::ui::AnalysisRunRole;
 using photon::ui::AnalysisRuntime;
 using photon::ui::AnalysisTileRequest;
 using photon::ui::TileCache;
-namespace proto2 = photon::proto2;
-namespace ctrl2 = photon::ctrl2;
+namespace proto = photon::proto;
+namespace ctrl = photon::ctrl;
 
-// Bucket widths as hello_ack carries them (photon-next/docs/protocol-v2.md).
+// Bucket widths as hello_ack carries them (photon-next/docs/protocol.md).
 const std::vector<std::int64_t> kLevels = {0, 10, 100, 1000, 10000, 60000, 600000};
 constexpr std::int64_t kRawSpanMs = 10000;
-constexpr std::uint8_t kSealedLast = proto2::kTileSealed | proto2::kTileLast;
+constexpr std::uint8_t kSealedLast = proto::kTileSealed | proto::kTileLast;
 
 // The transport under the runtime. It records every request and cancel, and reports
 // the queue as full when full is set.
@@ -56,9 +56,9 @@ std::uint32_t qidOf(const AnalysisHistoryIO& io, std::uint32_t signalId, int lev
 }
 
 // A raw tile of signalId as one sealed piece. The wire index is the client id less one.
-proto2::TilePiece rawPiece(std::uint32_t qid, std::uint32_t signalId, std::int64_t index,
+proto::TilePiece rawPiece(std::uint32_t qid, std::uint32_t signalId, std::int64_t index,
                            const std::vector<double>& t, const std::vector<double>& v) {
-    proto2::TilePiece p;
+    proto::TilePiece p;
     p.qid = qid;
     p.signal = signalId - 1;
     p.level = 0;
@@ -695,13 +695,13 @@ void testApplyRunsNewRevDropsAndCancels() {
     const std::uint32_t inflight = qidOf(a->io(), 1, 0, 2);
     CHECK(inflight != 0);
 
-    ctrl2::Run rowA;
+    ctrl::Run rowA;
     rowA.id = "rev-run";
     rowA.rev = 2;
-    ctrl2::Run rowB;
+    ctrl::Run rowB;
     rowB.id = "stable";
     rowB.rev = 5;
-    const std::vector<ctrl2::Run> rows = {rowA, rowB};
+    const std::vector<ctrl::Run> rows = {rowA, rowB};
     runtime.applyRuns(rows);
 
     // The run whose rev changed: its in-flight request is cancelled, its tiles are dropped.
@@ -765,10 +765,10 @@ void testCacheForQueryFollowsInFlight() {
     CHECK(runtime.cacheForQuery(pqOther) == &p->cache());
 
     // A cancelled query is released too: a new rev of the overlay cancels its tiles.
-    ctrl2::Run row;
+    ctrl::Run row;
     row.id = "cq-o";
     row.rev = 9;
-    const std::vector<ctrl2::Run> rows = {row};
+    const std::vector<ctrl::Run> rows = {row};
     runtime.applyRuns(rows);
     CHECK(runtime.cacheForQuery(oq) == nullptr);
     CHECK(runtime.cacheForQuery(pqOther) == &p->cache());

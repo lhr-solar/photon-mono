@@ -6,12 +6,12 @@
 #include <span>
 #include <vector>
 
-// Protocol v2 binary frames: photon-next/docs/protocol-v2.md. Every integer is
+// Binary frames of the client protocol: photon-next/docs/protocol.md. Every integer is
 // little-endian. Each encode returns a whole frame (12-byte header, then the
 // payload). Each decode takes a whole frame and returns nullopt for anything
 // malformed: bad magic, bad version, a length that is not the frame's size, a
 // wrong type, or a payload that does not match its own counts.
-namespace photon::proto2 {
+namespace photon::proto {
 
 inline constexpr std::uint16_t kMagic = 0x3250;  // "P2" on the wire
 inline constexpr std::uint8_t kVersion = 2;
@@ -105,4 +105,4 @@ struct VideoChunk {
 std::vector<std::uint8_t> encodeVideoChunk(const VideoChunk& chunk, std::uint32_t seq = 0);
 std::optional<VideoChunk> decodeVideoChunk(std::span<const std::uint8_t> bytes);
 
-}  // namespace photon::proto2
+}  // namespace photon::proto

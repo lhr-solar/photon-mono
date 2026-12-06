@@ -24,12 +24,12 @@ func exportServer(t *testing.T, h *hub) string {
 // exportTicketFor logs in to the server at base over /v2 and asks for a ticket.
 func exportTicketFor(t *testing.T, base string) string {
 	t.Helper()
-	conn := dialV2(t, "ws"+strings.TrimPrefix(base, "http")+"/v2", nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, "ws"+strings.TrimPrefix(base, "http")+"/v2", nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
 	readMsg(t, conn) // the catalog
-	sendV2(t, conn, map[string]any{"type": "export_ticket_request"})
+	sendJSON(t, conn, map[string]any{"type": "export_ticket_request"})
 	var reply struct {
 		Type   string `json:"type"`
 		Ticket string `json:"ticket"`
@@ -291,11 +291,11 @@ func TestExportFailedQueryAbortsTheDownload(t *testing.T) {
 func TestExportTicketWithHistoryOff(t *testing.T) {
 	h := newTestHub(t)
 	base := strings.TrimSuffix(strings.Replace(serveHub(t, h, false), "ws", "http", 1), "/v2")
-	conn := dialV2(t, "ws"+strings.TrimPrefix(base, "http")+"/v2", nil)
-	sendV2(t, conn, hello(2, "secret"))
+	conn := dialHub(t, "ws"+strings.TrimPrefix(base, "http")+"/v2", nil)
+	sendJSON(t, conn, hello(2, "secret"))
 	var ack helloAck
 	readInto(t, conn, &ack)
-	sendV2(t, conn, map[string]any{"type": "export_ticket_request"})
+	sendJSON(t, conn, map[string]any{"type": "export_ticket_request"})
 	var reply struct {
 		Type string `json:"type"`
 		Code string `json:"code"`

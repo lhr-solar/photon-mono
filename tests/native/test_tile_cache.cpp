@@ -1,4 +1,4 @@
-#include "photon/protocol_v2.hpp"
+#include "photon/protocol.hpp"
 #include "photon_ui/history_io.hpp"
 #include "photon_ui/tile_cache.hpp"
 #include "photon_ui/tile_levels.hpp"
@@ -20,13 +20,13 @@ using photon::ui::TileCache;
 using photon::ui::TileLevels;
 using photon::ui::TileRequestQueue;
 using photon::ui::TileState;
-namespace proto2 = photon::proto2;
+namespace proto = photon::proto;
 
-// Bucket widths as hello_ack carries them today (photon-next/docs/protocol-v2.md).
+// Bucket widths as hello_ack carries them today (photon-next/docs/protocol.md).
 const std::vector<std::int64_t> kLevels = {0, 10, 100, 1000, 10000, 60000, 600000};
 constexpr std::uint32_t kId = 3;  // client signal id; the wire index is kId - 1
-constexpr std::uint8_t kSealedLast = proto2::kTileSealed | proto2::kTileLast;
-constexpr std::uint8_t kLastOnly = proto2::kTileLast;
+constexpr std::uint8_t kSealedLast = proto::kTileSealed | proto::kTileLast;
+constexpr std::uint8_t kLastOnly = proto::kTileLast;
 
 // The cache clock is a plain function pointer, so the fake one reads a global.
 double gFakeNow = 0.0;
@@ -124,9 +124,9 @@ std::size_t nanCount(const std::vector<double>& y) {
 }
 
 // A raw (level 0) piece for kId's request. Index and offset are the piece's place in the tile.
-proto2::TilePiece rawPiece(std::uint32_t qid, std::int64_t index, std::uint32_t offset, std::uint8_t flags,
+proto::TilePiece rawPiece(std::uint32_t qid, std::int64_t index, std::uint32_t offset, std::uint8_t flags,
                            const std::vector<double>& t, const std::vector<double>& v) {
-    proto2::TilePiece p;
+    proto::TilePiece p;
     p.qid = qid;
     p.signal = kId - 1;
     p.level = 0;
@@ -140,10 +140,10 @@ proto2::TilePiece rawPiece(std::uint32_t qid, std::int64_t index, std::uint32_t 
 }
 
 // A bucketed (level > 0) piece for kId's request.
-proto2::TilePiece bucketPiece(std::uint32_t qid, int level, std::int64_t index, std::uint32_t offset,
+proto::TilePiece bucketPiece(std::uint32_t qid, int level, std::int64_t index, std::uint32_t offset,
                               std::uint8_t flags, const std::vector<double>& t, const std::vector<double>& mean,
                               const std::vector<double>& mn, const std::vector<double>& mx) {
-    proto2::TilePiece p;
+    proto::TilePiece p;
     p.qid = qid;
     p.signal = kId - 1;
     p.level = static_cast<std::uint8_t>(level);
@@ -158,7 +158,7 @@ proto2::TilePiece bucketPiece(std::uint32_t qid, int level, std::int64_t index, 
     return p;
 }
 
-// Level helper, per "Levels and tiles" and "Choosing a level" in protocol-v2.md.
+// Level helper, per "Levels and tiles" and "Choosing a level" in protocol.md.
 void testLevelHelper() {
     const TileLevels lv(kLevels);
     CHECK(lv.valid());

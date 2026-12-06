@@ -7,15 +7,15 @@ import (
 	"time"
 )
 
-// Protocol v2 video. The store's frames go to a client as VideoChunk pieces on its
+// Client video. The store's frames go to a client as VideoChunk pieces on its
 // bulk queue, which is sent only when nothing else is queued. Each client has one
 // pusher goroutine, which plays the mode it was last given: live, replay or off. The
-// messages are described in photon-next/docs/protocol-v2.md.
+// messages are described in photon-next/docs/protocol.md.
 
 const (
-	v2VideoLead        = 2 * time.Second // replay may run this far ahead of real time, so the client can buffer
-	v2VideoStall       = 2 * time.Second // live video skips to the newest keyframe when the client takes no piece this long
-	v2VideoStatusEvery = time.Second     // how often video_status is sent while video streams
+	videoLead        = 2 * time.Second // replay may run this far ahead of real time, so the client can buffer
+	videoStall       = 2 * time.Second // live video skips to the newest keyframe when the client takes no piece this long
+	videoStatusEvery = time.Second     // how often video_status is sent while video streams
 )
 
 // The modes of video_subscribe.
@@ -41,7 +41,7 @@ const (
 	stopNone    videoStop = iota // it finished
 	stopCmd                      // a command arrived; the pusher's held field has it
 	stopGone                     // the client is done
-	stopStalled                  // the client took no piece for v2VideoStall
+	stopStalled                  // the client took no piece for videoStall
 )
 
 // videoPusher is one client's video goroutine. Commands reach it on cmds. The mode,
@@ -57,13 +57,13 @@ type videoPusher struct {
 	tMS  uint64      // time of the last frame queued
 	qid  uint32      // the qid of the last video_seek
 	echo bool        // qid has not been echoed in a status yet
-	gap  *v2VideoGap // the gap the statuses report, nil when there is none
+	gap  *videoGap // the gap the statuses report, nil when there is none
 }
 
-// v2VideoGap is the span a video_status reports with no video: from_ms to to_ms,
+// videoGap is the span a video_status reports with no video: from_ms to to_ms,
 // and why. reason is "none" (nothing was recorded), "archived" (the segment is
 // stored elsewhere) or "stale" (live: the camera has been silent since from_ms).
-type v2VideoGap struct {
+type videoGap struct {
 	FromMS uint64 `json:"from_ms"`
 	ToMS   uint64 `json:"to_ms"`
 	Reason string `json:"reason"`
@@ -100,18 +100,18 @@ func (p *videoPusher) getMode() string {
 	return p.mode
 }
 
-// v2VideoStatus is the video_status message.
-type v2VideoStatus struct {
+// videoStatus is the video_status message.
+type videoStatus struct {
 	Type  string      `json:"type"`
 	Mode  string      `json:"mode"`
 	TMS   uint64      `json:"t_ms"`
 	Clock string      `json:"clock"`
 	QID   *uint32     `json:"qid,omitempty"`
-	Gap   *v2VideoGap `json:"gap,omitempty"`
+	Gap   *videoGap `json:"gap,omitempty"`
 }
 
 // subscribeVideo handles video_subscribe: live, replay from from_ms, or off.
-func (c *v2Client) subscribeVideo(data []byte) {
+func (c *wireClient) subscribeVideo(data []byte) {
 	if c.hub.video == nil {
 		c.enqueueError("video", "no video")
 		return
@@ -141,7 +141,7 @@ func (c *v2Client) subscribeVideo(data []byte) {
 }
 
 // seekVideo handles video_seek: in replay, a jump to t_ms.
-func (c *v2Client) seekVideo(data []byte) {
+func (c *wireClient) seekVideo(data []byte) {
 	if c.hub.video == nil {
 		c.enqueueError("video", "no video")
 		return
@@ -160,7 +160,7 @@ func (c *v2Client) seekVideo(data []byte) {
 // videoCommand gives cmd to the client's pusher, starting one when there is none. A
 // seek needs a replay in progress. An off command waits for the pusher to end, so a
 // later command never runs beside it.
-func (c *v2Client) videoCommand(cmd videoCmd) {
+func (c *wireClient) videoCommand(cmd videoCmd) {
 	c.videoMu.Lock()
 	defer c.videoMu.Unlock()
 	p := c.livePusher()
@@ -192,7 +192,7 @@ func (c *v2Client) videoCommand(cmd videoCmd) {
 
 // livePusher returns the client's pusher, or nil when there is none or it has ended.
 // videoMu must be held.
-func (c *v2Client) livePusher() *videoPusher {
+func (c *wireClient) livePusher() *videoPusher {
 	if c.vid == nil {
 		return nil
 	}
@@ -206,7 +206,7 @@ func (c *v2Client) livePusher() *videoPusher {
 }
 
 // videoStreaming reports whether the client has a pusher running, for the metadata.
-func (c *v2Client) videoStreaming() bool {
+func (c *wireClient) videoStreaming() bool {
 	c.videoMu.Lock()
 	defer c.videoMu.Unlock()
 	return c.livePusher() != nil
@@ -214,7 +214,7 @@ func (c *v2Client) videoStreaming() bool {
 
 // runVideo is the client's video pusher. It plays cmd's mode, then each command that
 // changes it, until it is turned off or the client is gone.
-func (c *v2Client) runVideo(p *videoPusher, cmd videoCmd) {
+func (c *wireClient) runVideo(p *videoPusher, cmd videoCmd) {
 	defer close(p.exited)
 	defer close(p.stop)
 	go c.videoStatusLoop(p)
@@ -237,8 +237,8 @@ func (c *v2Client) runVideo(p *videoPusher, cmd videoCmd) {
 
 // videoStatusLoop sends video_status once a second while video streams, until the
 // pusher ends.
-func (c *v2Client) videoStatusLoop(p *videoPusher) {
-	tick := time.NewTicker(v2VideoStatusEvery)
+func (c *wireClient) videoStatusLoop(p *videoPusher) {
+	tick := time.NewTicker(videoStatusEvery)
 	defer tick.Stop()
 	for {
 		select {
@@ -259,7 +259,7 @@ func (c *v2Client) videoStatusLoop(p *videoPusher) {
 // beginVideo sets the pusher's mode and sends the status that announces it. The
 // pieces queued for the old mode go first, so none of them follows the status. A
 // non-nil qid is echoed in that status.
-func (c *v2Client) beginVideo(p *videoPusher, mode string, qid *uint32) {
+func (c *wireClient) beginVideo(p *videoPusher, mode string, qid *uint32) {
 	c.dropVideo()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -273,7 +273,7 @@ func (c *v2Client) beginVideo(p *videoPusher, mode string, qid *uint32) {
 
 // endVideo turns video off. The bulk queue is emptied first, so no piece follows the
 // off status: the one piece already being written is the last.
-func (c *v2Client) endVideo(p *videoPusher) {
+func (c *wireClient) endVideo(p *videoPusher) {
 	c.dropVideo()
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -283,8 +283,8 @@ func (c *v2Client) endVideo(p *videoPusher) {
 }
 
 // videoStatusLocked queues a video_status for the pusher's state. p.mu must be held.
-func (c *v2Client) videoStatusLocked(p *videoPusher) {
-	msg := v2VideoStatus{
+func (c *wireClient) videoStatusLocked(p *videoPusher) {
+	msg := videoStatus{
 		Type:  "video_status",
 		Mode:  p.mode,
 		TMS:   p.tMS,
@@ -296,12 +296,12 @@ func (c *v2Client) videoStatusLocked(p *videoPusher) {
 		msg.QID = &q
 		p.echo = false
 	}
-	c.enqueue(encodeV2(msg))
+	c.enqueue(encodeJSON(msg))
 }
 
 // sendGap sets the gap that the statuses report, and sends a status now. The gap
 // stays in the statuses until video flows again (clearGap).
-func (c *v2Client) sendGap(p *videoPusher, gap *v2VideoGap) {
+func (c *wireClient) sendGap(p *videoPusher, gap *videoGap) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.gap = gap
@@ -309,7 +309,7 @@ func (c *v2Client) sendGap(p *videoPusher, gap *v2VideoGap) {
 }
 
 // clearGap ends a gap once video flows again, and says so in a plain status.
-func (c *v2Client) clearGap(p *videoPusher) {
+func (c *wireClient) clearGap(p *videoPusher) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.gap == nil {
@@ -320,7 +320,7 @@ func (c *v2Client) clearGap(p *videoPusher) {
 }
 
 // dropVideo empties the bulk queue, which only the pusher fills.
-func (c *v2Client) dropVideo() {
+func (c *wireClient) dropVideo() {
 	for {
 		select {
 		case <-c.bulk:
@@ -330,9 +330,9 @@ func (c *v2Client) dropVideo() {
 	}
 }
 
-// skipStalled is a live skip for a client that takes no piece for v2VideoStall. What
+// skipStalled is a live skip for a client that takes no piece for videoStall. What
 // is queued is stale, so it goes, and the skip is counted.
-func (c *v2Client) skipStalled() {
+func (c *wireClient) skipStalled() {
 	c.dropVideo()
 	c.hub.videoSkips.Add(1)
 }
@@ -347,9 +347,9 @@ type videoRead struct {
 // playLive sends the live video until a command arrives. It starts at the newest
 // keyframe, after the config NALs, and then sends each frame after it in order. Until
 // a keyframe it sends nothing. A client that the store has run past, or that takes no
-// piece for v2VideoStall, skips to the newest keyframe, or waits for the next one if
+// piece for videoStall, skips to the newest keyframe, or waits for the next one if
 // there is none newer than what it sent. It returns the command that ended it.
-func (c *v2Client) playLive(p *videoPusher) (videoCmd, bool) {
+func (c *wireClient) playLive(p *videoPusher) (videoCmd, bool) {
 	store := c.hub.video
 	c.beginVideo(p, videoLive, nil)
 	var (
@@ -369,7 +369,7 @@ func (c *v2Client) playLive(p *videoPusher) (videoCmd, bool) {
 			if age := int64(videoNowMS()) - int64(kf.TimestampMs); age > int64(videoLiveKeyframeFreshMs) {
 				// Too old to start on. Say the camera has been silent since the
 				// newest frame, and wait for the next keyframe.
-				c.sendGap(p, &v2VideoGap{FromMS: store.NewestMs(), ToMS: 0, Reason: "stale"})
+				c.sendGap(p, &videoGap{FromMS: store.NewestMs(), ToMS: 0, Reason: "stale"})
 				next, needKey = store.NextSeq(), true
 				continue
 			}
@@ -403,7 +403,7 @@ func (c *v2Client) playLive(p *videoPusher) (videoCmd, bool) {
 			restart = r.frame.IsKeyframe()
 			continue
 		}
-		switch stop := c.queueFrame(p, r.frame.TimestampMs, uint32(r.seq), r.frame.Flags, r.frame.Payload, v2VideoStall); stop {
+		switch stop := c.queueFrame(p, r.frame.TimestampMs, uint32(r.seq), r.frame.Flags, r.frame.Payload, videoStall); stop {
 		case stopNone:
 			lastSent = r.seq
 		case stopStalled:
@@ -417,23 +417,23 @@ func (c *v2Client) playLive(p *videoPusher) (videoCmd, bool) {
 
 // startLive queues the config NALs the store has, then the keyframe kf at seq. That
 // starts a stream the client can decode.
-func (c *v2Client) startLive(p *videoPusher, kf VideoFrame, seq uint64) videoStop {
+func (c *wireClient) startLive(p *videoPusher, kf VideoFrame, seq uint64) videoStop {
 	sps, pps := c.hub.video.ConfigNALs()
 	for _, nal := range [][]byte{sps, pps} {
 		if len(nal) > 0 {
-			if stop := c.queueFrame(p, kf.TimestampMs, 0, VideoFlagConfig, nal, v2VideoStall); stop != stopNone {
+			if stop := c.queueFrame(p, kf.TimestampMs, 0, VideoFlagConfig, nal, videoStall); stop != stopNone {
 				return stop
 			}
 		}
 	}
-	return c.queueFrame(p, kf.TimestampMs, uint32(seq), kf.Flags, kf.Payload, v2VideoStall)
+	return c.queueFrame(p, kf.TimestampMs, uint32(seq), kf.Flags, kf.Payload, videoStall)
 }
 
 // readVideo waits for the store to hand over the frame at want, or a later one when
 // the store has moved past it. It stops early for a command or the client's end. The
 // read is done in its own goroutine; if the pusher stops first, the result is dropped,
 // and the goroutine ends when the store next moves.
-func (c *v2Client) readVideo(p *videoPusher, want uint64) (videoRead, videoStop) {
+func (c *wireClient) readVideo(p *videoPusher, want uint64) (videoRead, videoStop) {
 	ch := make(chan videoRead, 1)
 	go func() {
 		frame, seq, err := c.hub.video.ReadOrWait(want)
@@ -454,7 +454,7 @@ func (c *v2Client) readVideo(p *videoPusher, want uint64) (videoRead, videoStop)
 // paced to real time. A video_seek or another replay starts it again from its time.
 // At the end of the stored video it says so, and sends nothing until a command. It
 // returns the command that ended replay.
-func (c *v2Client) playReplay(p *videoPusher, cmd videoCmd) (videoCmd, bool) {
+func (c *wireClient) playReplay(p *videoPusher, cmd videoCmd) (videoCmd, bool) {
 	for {
 		var qid *uint32
 		if cmd.seek {
@@ -478,11 +478,11 @@ func (c *v2Client) playReplay(p *videoPusher, cmd videoCmd) (videoCmd, bool) {
 }
 
 // replayFrom sends the stored video from the keyframe that covers fromMS, paced to
-// real time: each frame goes out when its time comes, up to v2VideoLead early. A
+// real time: each frame goes out when its time comes, up to videoLead early. A
 // recording hole is reported as a gap, and replay goes on from the keyframe after
 // it; so does a segment that is archived. It returns stopNone at the end of the
 // stored video.
-func (c *v2Client) replayFrom(p *videoPusher, fromMS int64) videoStop {
+func (c *wireClient) replayFrom(p *videoPusher, fromMS int64) videoStop {
 	store := c.hub.video
 	t := uint64(max(fromMS, 0))
 	seq, _, _, ok := store.ReplayStart(t)
@@ -492,13 +492,13 @@ func (c *v2Client) replayFrom(p *videoPusher, fromMS int64) videoStop {
 	if from, to, next, more, hole := store.ReplayGapAt(t); hole {
 		// No picture near t: say so, and go on at the keyframe after the hole,
 		// which the pacing below holds until the playhead gets there.
-		c.sendGap(p, &v2VideoGap{FromMS: from, ToMS: to, Reason: "none"})
+		c.sendGap(p, &videoGap{FromMS: from, ToMS: to, Reason: "none"})
 		if !more {
 			return stopNone
 		}
 		seq = next
 	} else if from, to, next, hole := store.ReplayHole(t); hole {
-		c.sendGap(p, &v2VideoGap{FromMS: from, ToMS: to, Reason: "none"})
+		c.sendGap(p, &videoGap{FromMS: from, ToMS: to, Reason: "none"})
 		seq = next
 	}
 
@@ -513,7 +513,7 @@ func (c *v2Client) replayFrom(p *videoPusher, fromMS int64) videoStop {
 		f, found, err := store.ReadSeq(seq)
 		if errors.Is(err, errVideoArchived) {
 			from, to, next, more := store.ArchivedSpan(seq)
-			c.sendGap(p, &v2VideoGap{FromMS: from, ToMS: to, Reason: "archived"})
+			c.sendGap(p, &videoGap{FromMS: from, ToMS: to, Reason: "archived"})
 			if !more {
 				return stopNone
 			}
@@ -539,13 +539,13 @@ func (c *v2Client) replayFrom(p *videoPusher, fromMS int64) videoStop {
 			newRun = false
 		}
 		if !f.IsConfig() && prev != 0 && f.TimestampMs > prev+videoGapMs {
-			c.sendGap(p, &v2VideoGap{FromMS: prev, ToMS: f.TimestampMs, Reason: "none"})
+			c.sendGap(p, &videoGap{FromMS: prev, ToMS: f.TimestampMs, Reason: "none"})
 		}
-		due := wall.Add(time.Duration(int64(f.TimestampMs)-int64(base))*time.Millisecond - v2VideoLead)
+		due := wall.Add(time.Duration(int64(f.TimestampMs)-int64(base))*time.Millisecond - videoLead)
 		if stop := c.waitUntil(p, due); stop != stopNone {
 			return stop
 		}
-		if stop := c.queueFrame(p, f.TimestampMs, uint32(seq), f.Flags|v2VideoReplay, f.Payload, 0); stop != stopNone {
+		if stop := c.queueFrame(p, f.TimestampMs, uint32(seq), f.Flags|wireVideoReplay, f.Payload, 0); stop != stopNone {
 			return stop
 		}
 		c.clearGap(p)
@@ -558,10 +558,10 @@ func (c *v2Client) replayFrom(p *videoPusher, fromMS int64) videoStop {
 
 // queueConfig queues the SPS and PPS that a decoder needs before a keyframe, stamped
 // ts. A missing one is skipped.
-func (c *v2Client) queueConfig(p *videoPusher, sps, pps []byte, ts uint64) videoStop {
+func (c *wireClient) queueConfig(p *videoPusher, sps, pps []byte, ts uint64) videoStop {
 	for _, nal := range [][]byte{sps, pps} {
 		if len(nal) > 0 {
-			if stop := c.queueFrame(p, ts, 0, VideoFlagConfig|v2VideoReplay, nal, 0); stop != stopNone {
+			if stop := c.queueFrame(p, ts, 0, VideoFlagConfig|wireVideoReplay, nal, 0); stop != stopNone {
 				return stop
 			}
 		}
@@ -573,7 +573,7 @@ func (c *v2Client) queueConfig(p *videoPusher, sps, pps []byte, ts uint64) video
 // positive stall is how long the wait for room may last before the send stops with
 // stopStalled; zero waits as long as it takes. It stops early for a command or the
 // client's end. A whole frame that is queued is counted and sets the last frame time.
-func (c *v2Client) queueFrame(p *videoPusher, tms uint64, frame uint32, flags uint8, payload []byte, stall time.Duration) videoStop {
+func (c *wireClient) queueFrame(p *videoPusher, tms uint64, frame uint32, flags uint8, payload []byte, stall time.Duration) videoStop {
 	for _, piece := range videoPieces(tms, frame, flags, payload) {
 		if stop := c.queuePiece(p, piece, stall); stop != stopNone {
 			return stop
@@ -588,7 +588,7 @@ func (c *v2Client) queueFrame(p *videoPusher, tms uint64, frame uint32, flags ui
 }
 
 // queuePiece queues one VideoChunk message, with the same stop rules as queueFrame.
-func (c *v2Client) queuePiece(p *videoPusher, piece []byte, stall time.Duration) videoStop {
+func (c *wireClient) queuePiece(p *videoPusher, piece []byte, stall time.Duration) videoStop {
 	m := outMsg{typ: wsBinary, data: piece}
 	select {
 	case c.bulk <- m:
@@ -615,7 +615,7 @@ func (c *v2Client) queuePiece(p *videoPusher, piece []byte, stall time.Duration)
 }
 
 // waitUntil waits until t, or until a command arrives or the client is gone.
-func (c *v2Client) waitUntil(p *videoPusher, t time.Time) videoStop {
+func (c *wireClient) waitUntil(p *videoPusher, t time.Time) videoStop {
 	d := time.Until(t)
 	if d <= 0 {
 		return stopNone
@@ -627,7 +627,7 @@ func (c *v2Client) waitUntil(p *videoPusher, t time.Time) videoStop {
 
 // waitFor waits until fire delivers, or until a command arrives or the client is
 // gone. A nil fire waits for a command or the client alone.
-func (c *v2Client) waitFor(p *videoPusher, fire <-chan time.Time) videoStop {
+func (c *wireClient) waitFor(p *videoPusher, fire <-chan time.Time) videoStop {
 	select {
 	case <-fire:
 		return stopNone

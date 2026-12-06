@@ -133,7 +133,7 @@ void runChartGridTests() {
         CHECK(near(hi, 30));
     }
 
-    // An explicit gap splits a line; no gaps (v2 tiles mark gaps with NaN) draws it whole.
+    // An explicit gap splits a line; no gaps (server tiles mark gaps with NaN) draws it whole.
     {
         const std::vector<double> t{0, 1, 2, 10, 11};
         std::vector<std::pair<std::size_t, std::size_t>> parts;

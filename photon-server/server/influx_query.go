@@ -33,7 +33,7 @@ const (
 var errNoData = errors.New("InfluxDB has no data for the query")
 
 // influxQuerier runs read-only SQL against InfluxDB 3 for the history requests of
-// protocol v2. Across all clients, at most a fixed number of queries run at once.
+// the client protocol. Across all clients, at most a fixed number of queries run at once.
 type influxQuerier struct {
 	url      string // base URL, without a trailing slash
 	db       string

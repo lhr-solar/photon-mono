@@ -4,7 +4,7 @@
 #include <utility>
 #include <vector>
 
-// Tile level math for protocol v2 (photon-next/docs/protocol-v2.md, "Levels and
+// Tile level math for the protocol (photon-next/docs/protocol.md, "Levels and
 // tiles" and "Choosing a level"). The bucket widths come from hello_ack.levels;
 // nothing here hard-codes a level number. Level 0 holds raw samples and its tile
 // covers 10 s. A tile of level L > 0 covers levels[L] * 1024 ms, with 1024 buckets.

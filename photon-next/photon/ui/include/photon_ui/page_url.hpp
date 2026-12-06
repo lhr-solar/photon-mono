@@ -7,7 +7,7 @@
 
 namespace photon::ui {
 
-// Live link for this page: protocol v2 at the page's own /v2 (web), or the
+// Live link for this page: the page's own /v2 (web), or the
 // native default ws://127.0.0.1:6900/v2 (--ws / PHOTON_WS override it).
 std::string pageLiveUrl();
 

@@ -10,8 +10,8 @@ import (
 	"server/dbc"
 )
 
-// v2LiveFrames is the most frames pushLive reads from the ring at once.
-const v2LiveFrames = 1300
+// liveFrames is the most frames pushLive reads from the ring at once.
+const liveFrames = 1300
 
 // liveSub is what a client subscribed to: the wire IDs to read from the ring, and
 // the signals to decode out of their messages. It is built once by subscribe and
@@ -152,7 +152,7 @@ func finite(v float64) bool {
 // for, replacing any earlier set. An empty list stops live data. The pusher is told
 // through resub, and then starts again from the oldest frame in the ring, so the
 // client sees frames it joined late; it drops the ones it already has.
-func (c *v2Client) subscribe(data []byte) {
+func (c *wireClient) subscribe(data []byte) {
 	var msg struct {
 		Signals *[]int64 `json:"signals"`
 	}
@@ -181,9 +181,9 @@ func (c *v2Client) subscribe(data []byte) {
 // frames, until the client is done. It never blocks the ingest writer: it only
 // reads the ring. A client that falls so far behind that its next frame is
 // overwritten is sent a Gap and moved to the newest frame.
-func (c *v2Client) pushLive(h *hub) {
+func (c *wireClient) pushLive(h *hub) {
 	ring := h.ring
-	buf := make([]liveFrame, 0, v2LiveFrames)
+	buf := make([]liveFrame, 0, liveFrames)
 	var (
 		sub     *liveSub     // what the client asked for; nil or empty means nothing
 		cursor  uint64       // sequence of the next frame to read
@@ -200,7 +200,7 @@ func (c *v2Client) pushLive(h *hub) {
 	rate := func() {
 		c.liveThinNS.Store(thin.interval.Nanoseconds())
 		c.livePaused.Store(paused)
-		c.enqueue(encodeV2(v2LiveRate{Type: "live_rate", IntervalMS: thin.interval.Milliseconds(), Paused: paused}))
+		c.enqueue(encodeJSON(liveRate{Type: "live_rate", IntervalMS: thin.interval.Milliseconds(), Paused: paused}))
 	}
 	// backedUp thins the live data of a client that acks while its link is backed
 	// up, and reports whether to stop sending because it is far behind
@@ -212,7 +212,7 @@ func (c *v2Client) pushLive(h *hub) {
 			return false
 		}
 		changed := thin.adjust(d, now)
-		if stop := d >= v2LivePause; stop != paused {
+		if stop := d >= livePause; stop != paused {
 			paused, changed = stop, true
 			if paused {
 				h.livePauses.Add(1)
@@ -267,7 +267,7 @@ func (c *v2Client) pushLive(h *hub) {
 			// Wait for the link: an ack, a short while, a new subscription or the end.
 			select {
 			case <-c.flow.acks():
-			case <-time.After(v2LivePauseCheck):
+			case <-time.After(livePauseCheck):
 			case <-c.resub:
 				reload()
 			case <-c.done:
@@ -328,7 +328,7 @@ func (c *v2Client) pushLive(h *hub) {
 		// with no new frames, so a signal that stops still sends its last ones.
 		var flushAfter <-chan time.Time
 		if thin.holding() {
-			flushAfter = time.After(max(thin.interval, v2ThinMin))
+			flushAfter = time.After(max(thin.interval, thinMin))
 		}
 		select {
 		case <-wait:
@@ -381,7 +381,7 @@ func (lt liveTimes) separate(samples []liveSample) {
 
 // sendSamples queues samples as LiveSamples messages and counts them. It returns
 // false, without finishing, once the client is done.
-func (c *v2Client) sendSamples(h *hub, samples []liveSample) bool {
+func (c *wireClient) sendSamples(h *hub, samples []liveSample) bool {
 	for _, m := range liveSampleMessages(samples) {
 		if !c.enqueueLive(outMsg{typ: wsBinary, data: m}) {
 			return false
