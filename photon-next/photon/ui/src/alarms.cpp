@@ -71,6 +71,7 @@ constexpr FaultDef kFaultDefs[] = {
     {"LV_Carrier_Status.LTC4421_HVDCDC_Fault", "HV-DCDC", AlarmSeverity::Fault},
     {"LV_Carrier_Status.LTC4421_SuppBatt_Fault", "LTC supp", AlarmSeverity::Fault},
     {"Pump_Status.Pump_Fault", "Pump", AlarmSeverity::Fault},
+    {"PDU_Status_Arr.HSS_Fault", "PDU HSS", AlarmSeverity::Fault},
     {"ChargerInterface_Status.Elcon_HW_FAULT", "Elcon HW", AlarmSeverity::Fault},
     {"ChargerInterface_Status.Elcon_OVER_TEMPERATURE", "Elcon OT", AlarmSeverity::Fault},
     {"ChargerInterface_Status.Elcon_INPUT_VOL_ERROR", "Elcon Vin", AlarmSeverity::Fault},

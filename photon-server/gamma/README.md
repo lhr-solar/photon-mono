@@ -6,7 +6,7 @@ and sign in with Google, so their own plan pays for the model.
 
 ## Connect your agent
 
-Click **Agent link** in Photon's titlebar. It copies `https://<photon-host>/mcp`.
+Click **Agent link** in Photon's titlebar. It copies `https://photon.lhrsolar.org/mcp`.
 
 - **Claude** (claude.ai, Claude Desktop, and Claude Code signed in to the same account):
   Settings → Connectors → Add custom connector, paste the link, then Connect. On Team and
@@ -24,7 +24,7 @@ the SQL dialect. Query results go to your agent's model provider.
 
 1. In the Google Cloud console, set up Google sign-in (Google Auth Platform):
    - Create an OAuth client of type **Web application** with the authorized redirect URI
-     `https://<photon-host>/auth/callback`.
+     `https://photon.lhrsolar.org/auth/callback`.
    - Publish the app. In Testing mode only the listed test users can sign in. The server
      asks only for `openid` and `email`, which need no Google review.
 2. Copy the settings from [.env.example](.env.example) into `.env`: the client ID and

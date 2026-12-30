@@ -19,4 +19,4 @@ args = [
 ]
 
 [mcp_servers.photon-db]
-url = "https://<photon-host>/mcp"
+url = "https://photon.lhrsolar.org/mcp"
