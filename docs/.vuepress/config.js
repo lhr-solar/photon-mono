@@ -53,6 +53,14 @@ module.exports = {
           ["/test-day", "Test day"],
         ],
       },
+      {
+        title: "Operations & Handoff",
+        collapsable: false,
+        children: [
+          ["/how-to-photon", "How to Photon"],
+          ["/deploy-and-operations", "Deploy & operations"],
+        ],
+      },
     ],
     displayAllHeaders: true,
     smoothScroll: true,
