@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -129,15 +131,46 @@ func (h *hub) listRuns(ctx context.Context) []byte {
 		}
 		live := h.liveRun()
 		secs := h.coverage.get(h.querier)
+		byID := make(map[string]int, len(rows))
+		merged := false
 		for _, row := range rows {
 			r, err := sessionRun(row, live)
 			if err != nil {
 				return encodeJSON(wireError{Type: "error", Code: "runs", Message: err.Error()})
 			}
+			// A run can have more than one session row when an earlier frame (from a
+			// resend or a backfill) moves its start time, since session rows are keyed
+			// by their start timestamp in InfluxDB. Combine them the way runSpanQuery does.
+			if idx, dup := byID[r.ID]; dup {
+				merged = true
+				cur := &runs[idx]
+				newer := r.Rev > cur.Rev || (r.Rev == cur.Rev && r.EndMS > cur.EndMS)
+				if r.StartMS < cur.StartMS {
+					cur.StartMS = r.StartMS
+				}
+				if r.EndMS > cur.EndMS {
+					cur.EndMS = r.EndMS
+				}
+				if newer {
+					cur.Rev = r.Rev
+					cur.DBCSHA = r.DBCSHA
+				}
+				continue
+			}
+			byID[r.ID] = len(runs)
+			runs = append(runs, r)
+		}
+		if merged {
+			slices.SortStableFunc(runs, func(a, b wireRun) int {
+				return cmp.Compare(b.StartMS, a.StartMS)
+			})
+		}
+		for i := range runs {
+			r := &runs[i]
+			h.runDBCs.rememberRun(r.ID, r.DBCSHA)
 			if n, ok := secs[r.ID]; ok && !r.Live && r.EndMS >= r.StartMS {
 				r.Coverage = runCoverageShare(n, r.StartMS, r.EndMS)
 			}
-			runs = append(runs, r)
 		}
 	}
 	return encodeJSON(runsMsg{Type: "runs", Runs: runs})
@@ -287,6 +320,9 @@ func (h *hub) streamTile(ctx context.Context, job tileJob, sealed bool, send til
 	if err != nil {
 		return err
 	}
+	// When a historical run was recorded under an older DBC (e.g. 2026 vs 2027),
+	// look up its original factor/offset from signal_def so values scale accurately.
+	job.ts.sig = h.signalForRun(ctx, job.run, job.sha, job.ts)
 	b := newTileBuilder(job, sealed, send)
 	if !inRun {
 		return b.end()
@@ -335,6 +371,91 @@ type cachedSpan struct {
 // runSpanMax caps the runs whose spans are kept. The cache empties when it is full,
 // and the next request for a run reads its span again.
 const runSpanMax = 256
+
+// signalDefQuery looks up one signal's historical scaling from signal_def.
+const signalDefQuery = `SELECT factor, offset FROM signal_def WHERE dbc_sha = $sha AND signal = $sig LIMIT 1`
+
+type signalScale struct {
+	factor float64
+	offset float64
+	found  bool
+}
+
+type signalScaleKey struct {
+	sha    string
+	signal string
+}
+
+// runDBCCache remembers each run's dbc_sha (from runs_list) and caches historical
+// signal_def scaling factors for runs recorded under a different DBC than the live one.
+type runDBCCache struct {
+	mu     sync.Mutex
+	runs   map[string]string
+	scales map[signalScaleKey]signalScale
+}
+
+func (c *runDBCCache) rememberRun(run, sha string) {
+	if run == "" || sha == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.runs == nil {
+		c.runs = make(map[string]string)
+	}
+	if len(c.runs) >= runSpanMax {
+		clear(c.runs)
+	}
+	c.runs[run] = sha
+}
+
+func (c *runDBCCache) runSHA(run string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.runs[run]
+}
+
+// signalForRun returns the dbc.Signal scaling to use for ts in run. When run's
+// recorded dbc_sha matches liveSHA (or is unknown), ts.sig is returned directly
+// with zero queries. When it differs, signal_def is consulted and cached.
+func (h *hub) signalForRun(ctx context.Context, run, liveSHA string, ts tileSignal) *dbc.Signal {
+	runSHA := h.runDBCs.runSHA(run)
+	if runSHA == "" || runSHA == liveSHA || h.querier == nil {
+		return ts.sig
+	}
+	key := signalScaleKey{sha: runSHA, signal: ts.msg.Name + "." + ts.sig.Name}
+	h.runDBCs.mu.Lock()
+	sc, ok := h.runDBCs.scales[key]
+	h.runDBCs.mu.Unlock()
+	if !ok {
+		rows, err := h.querier.query(ctx, signalDefQuery, map[string]string{"sha": runSHA, "sig": key.signal})
+		if err == nil && len(rows) > 0 {
+			f, err1 := rowFloat(rows[0], "factor")
+			o, err2 := rowFloat(rows[0], "offset")
+			if err1 == nil && err2 == nil {
+				sc = signalScale{factor: f, offset: o, found: true}
+			}
+		}
+		if err == nil || errors.Is(err, errNoData) {
+			h.runDBCs.mu.Lock()
+			if h.runDBCs.scales == nil {
+				h.runDBCs.scales = make(map[signalScaleKey]signalScale)
+			}
+			if len(h.runDBCs.scales) >= 4096 {
+				clear(h.runDBCs.scales)
+			}
+			h.runDBCs.scales[key] = sc
+			h.runDBCs.mu.Unlock()
+		}
+	}
+	if !sc.found {
+		return ts.sig
+	}
+	cp := *ts.sig
+	cp.Factor = sc.factor
+	cp.Offset = sc.offset
+	return &cp
+}
 
 // runSpans caches the spans of runs that the hub has read from the session table.
 type runSpans struct {

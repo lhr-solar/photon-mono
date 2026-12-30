@@ -359,6 +359,79 @@ func TestRunsListOldSessionWithoutRevIsZero(t *testing.T) {
 	}
 }
 
+// A run can have more than one session row when a resent frame or backfill moves
+// its start time earlier (each session row is timestamped at its start). listRuns
+// merges rows with the same id into one run with the combined span, newest rev
+// and DBC, and newest-first order.
+func TestRunsListMergesDuplicateSessionRows(t *testing.T) {
+	nl := "\n"
+	f := &fakeQueries{reply: func(_ context.Context, q fakeQuery) (int, string) {
+		if strings.Contains(q.SQL, "FROM activity") {
+			return http.StatusOK, `{"session":"run-reconciled","secs":5}` + nl
+		}
+		return http.StatusOK,
+			`{"id":"run-reconciled","dbc_label":"A+B","dbc_sha":"old-sha","start":5000,"end":8000,"rev":0}` + nl +
+				`{"id":"run-other","dbc_label":"A+B","dbc_sha":"bbb","start":3000,"end":4000,"rev":1}` + nl +
+				`{"id":"run-reconciled","dbc_label":"A+B","dbc_sha":"new-sha","start":1000,"end":10999,"rev":42}` + nl
+	}}
+	conn := tileConn(t, newTileHub(t, f, fixedLive(tileTestRun)))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sendJSON(t, conn, map[string]any{"type": "runs_list"})
+		var reply runsReply
+		readInto(t, conn, &reply)
+		if len(reply.Runs) != 2 {
+			t.Fatalf("runs = %+v, want 2 merged runs", reply.Runs)
+		}
+		// Merged run-reconciled has start 1000, so run-other (start 3000) sorts first.
+		other, rec := reply.Runs[0], reply.Runs[1]
+		if other.ID != "run-other" || rec.ID != "run-reconciled" {
+			t.Fatalf("order = %q, %q; want run-other, run-reconciled", other.ID, rec.ID)
+		}
+		if rec.StartMS != 1000 || rec.EndMS != 10999 || rec.Rev != 42 || rec.DBCSHA != "new-sha" {
+			t.Fatalf("merged run = %+v, want start=1000 end=10999 rev=42 dbc_sha=new-sha", rec)
+		}
+		if rec.Coverage != 0 {
+			// 5 seconds over [1000, 10999] (span 10 s) = 0.5.
+			if rec.Coverage != 0.5 {
+				t.Fatalf("coverage = %v, want 0.5", rec.Coverage)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no coverage on merged run within 5 s")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// When three session rows share an id and an older rev arrives after a newer
+// rev, listRuns keeps the highest rev and its dbc_sha while taking the widest
+// [min(start), max(end)] span.
+func TestRunsListMergesOutOfOrderRevs(t *testing.T) {
+	nl := "\n"
+	f := &fakeQueries{reply: func(_ context.Context, q fakeQuery) (int, string) {
+		if strings.Contains(q.SQL, "FROM activity") {
+			return http.StatusOK, ""
+		}
+		return http.StatusOK,
+			`{"id":"run-1","dbc_label":"A","dbc_sha":"sha-v1","start":4000,"end":6000,"rev":1}` + nl +
+				`{"id":"run-1","dbc_label":"A","dbc_sha":"sha-v3","start":2000,"end":7000,"rev":3}` + nl +
+				`{"id":"run-1","dbc_label":"A","dbc_sha":"sha-v2","start":1000,"end":8000,"rev":2}` + nl
+	}}
+	conn := tileConn(t, newTileHub(t, f, fixedLive(tileTestRun)))
+	sendJSON(t, conn, map[string]any{"type": "runs_list"})
+	var reply runsReply
+	readInto(t, conn, &reply)
+	if len(reply.Runs) != 1 {
+		t.Fatalf("runs = %+v, want 1 merged run", reply.Runs)
+	}
+	got := reply.Runs[0]
+	if got.StartMS != 1000 || got.EndMS != 8000 || got.Rev != 3 || got.DBCSHA != "sha-v3" {
+		t.Fatalf("merged run = %+v, want start=1000 end=8000 rev=3 dbc_sha=sha-v3", got)
+	}
+}
+
 // coverageRows is the session rows the coverage tests list.
 func coverageRows() string {
 	nl := "\n"

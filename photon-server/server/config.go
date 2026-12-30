@@ -83,6 +83,7 @@ type Config struct {
 	DataDir          string
 	StoreMaxGB       int // GiB on disk under segments/ before appends wait, at least 1
 	Password         string
+	IngressToken     string // optional car ingress auth token (env PHOTON_INGRESS_TOKEN only)
 	InfluxURL        string // InfluxDB 3 base URL for decoded rows, or "off"
 	InfluxDB         string
 	InfluxToken      string        // env only, so it stays out of process listings
@@ -251,6 +252,9 @@ func ParseConfigWithEnv(getenv func(string) string, args []string, output io.Wri
 	// Environment variable fallbacks
 	if host := getenvFirst(getenv, "PHOTON_HOST", "PHOTON_BIND", "PHOTON_BIND_ADDR"); host != "" {
 		cfg.Host = host
+	}
+	if tok := strings.TrimSpace(getenv("PHOTON_INGRESS_TOKEN")); tok != "" {
+		cfg.IngressToken = tok
 	}
 	if portStr := getenvFirst(getenv, "PHOTON_INGRESS_PORT"); portStr != "" {
 		if p, err := strconv.Atoi(portStr); err == nil {

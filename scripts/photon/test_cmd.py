@@ -38,7 +38,7 @@ def main(words) -> None:
         go_tests = ROOT / "tests" / "go" / "run.py"
         run_step("go", [sys.executable, go_tests, "vet", "./..."], cwd=SERVER_DIR)
         # cache is the unfinished one-second tally; its tests are its spec until it is written.
-        run_step("go", [sys.executable, go_tests, "test", "-count=1", "./server", "./observer", "./sshd", "./cmd/..."], cwd=SERVER_DIR)
+        run_step("go", [sys.executable, go_tests, "test", "-count=1", "./server", "./dbc", "./observer", "./sshd", "./cmd/..."], cwd=SERVER_DIR)
         print("go: server/cache not run (unfinished; python tests/go/run.py test ./cache)")
 
     if run["native"]:

@@ -60,6 +60,8 @@ By hand:
 
 `photon-server -h` lists the remaining flags (ports, data dir, web dir). You should not need them; the defaults are the deployed topology. With `-web-dir <folder>` the server also serves that folder at `/`; the station bundle does this with its `ui` folder, so the page is at `http://127.0.0.1:6900/photon.html`.
 
+The server forwards `/mcp` and its Google sign-in paths to the [Photon MCP](gamma/README.md) server, `database-mcp` on `127.0.0.1:9100` (`PHOTON_MCP_URL` to change it). The MCP server checks every request. The page's **Agent link** button copies the address for users' own agents.
+
 ## Storage
 
 The TSDB writer (`photon-index`) is retired, so this section covers the video store only:
@@ -76,7 +78,7 @@ On startup the server recovers existing segments, rebuilds missing video indexes
 ## Tests
 
 ```bash
-python ../tests/go/run.py test -count=1 ./server ./observer ./sshd ./cmd/...
+python ../tests/go/run.py test -count=1 ./server ./dbc ./observer ./sshd ./cmd/...
 ```
 
 The test files live in `tests/go/` at the repository root, grouped by package. The runner uses a temporary Go overlay so tests retain access to package internals without changing the production source tree. From the repository root, `photon test go` runs vet and these tests. Bare `go test` does not load the relocated tests. To include the unfinished cache package, run `python ../tests/go/run.py test ./...` (its failures are currently expected).

@@ -117,6 +117,14 @@ static const char *NTP_SERVERS[] =
 #ifndef RESEND_SLOTS
 #define RESEND_SLOTS 32768
 #endif
+/* Optional car ingress auth token (or env PHOTON_INGRESS_TOKEN). Empty = no auth prelude. */
+#ifndef CAR_INGRESS_TOKEN
+#define CAR_INGRESS_TOKEN ""
+#endif
+/* Optional disk outbox file path (or env PHOTON_OUTBOX_PATH) to persist unacked batches across car reboots. */
+#ifndef CAR_OUTBOX_PATH
+#define CAR_OUTBOX_PATH ""
+#endif
 #define ACK_LEGACY_AFTER_MS 10000
 /* Hold video while this many batches wait to be sent. */
 #define VIDEO_BACKLOG_PAUSE 8
@@ -872,6 +880,7 @@ static uint32_t resend_cap = 0;
 static uint64_t resend_head = 0;
 static uint64_t resend_acked = 0;
 static uint64_t resend_sent = 0;
+static uint64_t outbox_loaded_head = 0; /* >0 while an on-disk outbox awaits ack */
 static int resend_legacy = 0; /* the server does not acknowledge */
 static pthread_mutex_t resend_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t resend_cond = PTHREAD_COND_INITIALIZER;
@@ -883,6 +892,103 @@ static volatile uint32_t stat_backlog = 0;        /* batches not yet sent */
 static uint64_t hton64(uint64_t v)
 {
     return ((uint64_t)htonl((uint32_t)v) << 32) | htonl((uint32_t)(v >> 32));
+}
+
+static const char *car_outbox_path(void)
+{
+    const char *env = getenv("PHOTON_OUTBOX_PATH");
+    if (env && env[0])
+        return env;
+    return CAR_OUTBOX_PATH;
+}
+
+static const char *car_ingress_token(void)
+{
+    const char *env = getenv("PHOTON_INGRESS_TOKEN");
+    if (env && env[0])
+        return env;
+    return CAR_INGRESS_TOKEN;
+}
+
+/* Saves unacked batches [resend_acked, resend_head) to disk atomically so they survive a car power cycle. */
+static void resend_save_outbox(void)
+{
+    const char *path = car_outbox_path();
+    if (!path || !path[0] || !resend_buf || resend_cap == 0)
+        return;
+
+    char tmp[512];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
+        return;
+
+    pthread_mutex_lock(&resend_lock);
+    uint64_t a = resend_acked;
+    uint64_t h = resend_head;
+    if (h <= a)
+    {
+        pthread_mutex_unlock(&resend_lock);
+        unlink(path);
+        return;
+    }
+    FILE *f = fopen(tmp, "wb");
+    if (!f)
+    {
+        pthread_mutex_unlock(&resend_lock);
+        return;
+    }
+    uint64_t saved = 0;
+    for (uint64_t idx = a; idx < h; idx++)
+    {
+        resend_slot_t *s = &resend_buf[idx % resend_cap];
+        if (s->len == 0 || s->len > BATCH_BYTES)
+            continue;
+        uint32_t hdr[2] = {s->seq, s->len};
+        if (fwrite(hdr, sizeof hdr, 1, f) != 1 || fwrite(s->data, 1, s->len, f) != s->len)
+            break;
+        saved++;
+    }
+    pthread_mutex_unlock(&resend_lock);
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+    if (saved > 0)
+        rename(tmp, path);
+    else
+        unlink(tmp);
+}
+
+/* Loads any unacked batches persisted before a car reboot into resend_buf. */
+static void resend_load_outbox(void)
+{
+    const char *path = car_outbox_path();
+    if (!path || !path[0] || !resend_buf || resend_cap == 0)
+        return;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return;
+    uint64_t loaded = 0;
+    uint32_t hdr[2];
+    while (fread(hdr, sizeof hdr, 1, f) == 1)
+    {
+        uint32_t seq = hdr[0], len = hdr[1];
+        if (len == 0 || len > BATCH_BYTES)
+            break;
+        resend_slot_t *s = &resend_buf[resend_head % resend_cap];
+        if (fread(s->data, 1, len, f) != len)
+            break;
+        s->seq = seq;
+        s->len = len;
+        resend_head++;
+        if (resend_head - resend_acked > resend_cap)
+            resend_acked = resend_head - resend_cap;
+        loaded++;
+    }
+    fclose(f);
+    if (loaded > 0)
+    {
+        outbox_loaded_head = resend_head;
+        printf("[TCP] loaded %llu unacked batches from outbox %s\n", (unsigned long long)loaded, path);
+    }
 }
 
 static void resend_init(void)
@@ -906,6 +1012,7 @@ static void resend_init(void)
     resend_cap = resend_buf ? cap : 0;
     printf("[TCP] resend buffer: %u batches (%.1f MB)\n", resend_cap,
            resend_cap * (double)sizeof(resend_slot_t) / 1e6);
+    resend_load_outbox();
 }
 
 /* Encodes batch and queues it to send; with the buffer full, the oldest batch
@@ -942,11 +1049,23 @@ static void resend_push(const canpBatch_t *batch)
 /* Frees every kept batch up to and including seq (seq counts up from 0). */
 static void resend_ack(uint32_t seq)
 {
+    int unlink_outbox = 0;
     pthread_mutex_lock(&resend_lock);
     while (resend_acked < resend_sent &&
            (int32_t)(seq - resend_buf[resend_acked % resend_cap].seq) >= 0)
         resend_acked++;
+    if (outbox_loaded_head > 0 && resend_acked >= outbox_loaded_head)
+    {
+        outbox_loaded_head = 0;
+        unlink_outbox = 1;
+    }
     pthread_mutex_unlock(&resend_lock);
+    if (unlink_outbox)
+    {
+        const char *path = car_outbox_path();
+        if (path && path[0])
+            unlink(path);
+    }
 }
 
 static int send_all(int sock, const uint8_t *p, size_t n)
@@ -1022,7 +1141,21 @@ static void *sender_thread(void *arg)
         if (sock < 0)
         {
             set_video_network_ready(0);
+            resend_save_outbox();
             sock = connect_tcp();
+            const char *tok = car_ingress_token();
+            if (tok && tok[0])
+            {
+                char auth_line[256];
+                int n = snprintf(auth_line, sizeof auth_line, "PHOTON_CAR %s\n", tok);
+                if (n <= 0 || n >= (int)sizeof auth_line || send(sock, auth_line, (size_t)n, MSG_NOSIGNAL) != n)
+                {
+                    close(sock);
+                    sock = -1;
+                    stat_reconnects++;
+                    continue;
+                }
+            }
             acc_len = 0;
             got_ack = 0;
             connected_ms = now_us() / 1000; /* monotonic: NTP steps the wall clock */

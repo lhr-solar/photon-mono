@@ -272,6 +272,10 @@ func exportSQL(ts tileSignal, run string, level int, fromNS, toNS int64, rollup 
 // level of a second or more reads rollup_1s, and falls back to the frame rows when
 // the run has none, as tiles do.
 func (h *hub) exportSignal(ctx context.Context, bw *bufio.Writer, run string, level int, ts tileSignal, fromNS, toNS int64) (int, error) {
+	h.mu.Lock()
+	liveSHA := h.catalogSHA
+	h.mu.Unlock()
+	sig := h.signalForRun(ctx, run, liveSHA, ts)
 	prefix := ","
 	prefix += csvField(ts.msg.Name) + "," + csvField(ts.sig.Name) + "," + csvField(ts.sig.Unit) + ","
 	rows := 0
@@ -291,7 +295,7 @@ func (h *hub) exportSignal(ctx context.Context, bw *bufio.Writer, run string, le
 				return fmt.Errorf("InfluxDB row has a bad value %q", s)
 			}
 		}
-		toPhysical(ts.sig, level, vals)
+		toPhysical(sig, level, vals)
 		for _, v := range vals {
 			if !finite(v) {
 				return nil

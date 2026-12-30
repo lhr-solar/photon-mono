@@ -41,20 +41,24 @@ var currentHub atomic.Pointer[hub]
 // hub is the client server: its listeners, the clients past hello, and
 // the catalog they are sent.
 type hub struct {
-	gate        *ClientGate
-	verifier    *accessVerifier // Cloudflare Access check; nil when that listener is off
-	webDir      string          // static bundle served at /; empty for none
-	trustCFIP   bool            // count loopback clients by CF-Connecting-IP (-trust-cf-ip)
-	liveRun     func() string   // the frame session ID, or "" when there is none
-	ring        *liveRing       // the recent CAN frames that live clients read
-	liveWindow  time.Duration   // how far back a new subscription starts (-live-seconds); 0 = the oldest frame
-	querier     *influxQuerier  // history queries; nil when InfluxDB is off
-	coverage    runCoverage     // seconds with data per run, for the runs list
-	tiles       *tileCache      // the sealed tiles of the live run
-	tilesServed atomic.Uint64   // tile requests answered
-	tileStalls  atomic.Uint64   // streaming tiles stopped because the client read nothing
-	spans       runSpans        // the spans of runs, read from the session table
-	tickets     *exportTickets  // one-time tickets for /export.csv
+	gate         *ClientGate
+	verifier     *accessVerifier     // Cloudflare Access check; nil when that listener is off
+	allowedUsers map[string]struct{} // optional explicit LHR email allowlist (no @domain wildcards)
+	apiKeys      *apiKeyStore        // per-user API keys for /v2 subscriptions; nil when off
+	webDir       string              // static bundle served at /; empty for none
+	mcpURL      string
+	trustCFIP   bool           // count loopback clients by CF-Connecting-IP (-trust-cf-ip)
+	liveRun     func() string  // the frame session ID, or "" when there is none
+	ring        *liveRing      // the recent CAN frames that live clients read
+	liveWindow  time.Duration  // how far back a new subscription starts (-live-seconds); 0 = the oldest frame
+	querier     *influxQuerier // history queries; nil when InfluxDB is off
+	coverage    runCoverage    // seconds with data per run, for the runs list
+	tiles       *tileCache     // the sealed tiles of the live run
+	tilesServed atomic.Uint64  // tile requests answered
+	tileStalls  atomic.Uint64  // streaming tiles stopped because the client read nothing
+	spans       runSpans       // the spans of runs, read from the session table
+	runDBCs     runDBCCache    // run ID -> dbc_sha and historical signal_def scaling
+	tickets     *exportTickets // one-time tickets for /export.csv
 
 	video       *VideoStore   // the video clients read; nil when there is none
 	videoFrames atomic.Uint64 // video frames queued for clients
@@ -89,6 +93,7 @@ func newHub(cfg *Config, gate *ClientGate, liveRun func() string, ring *liveRing
 	h := &hub{
 		gate:         gate,
 		webDir:       cfg.WebDir,
+		mcpURL:       resolveMcpURL(),
 		trustCFIP:    cfg.TrustCFIP,
 		liveRun:      liveRun,
 		ring:         ring,
@@ -157,6 +162,19 @@ func (h *hub) handler(cf bool) http.Handler {
 	mux.HandleFunc("GET /export.csv", func(w http.ResponseWriter, r *http.Request) {
 		h.serveExport(w, r, cf)
 	})
+	mux.HandleFunc("POST /api/keys", func(w http.ResponseWriter, r *http.Request) {
+		h.serveCreateAPIKey(w, r, cf)
+	})
+	mux.HandleFunc("GET /api/keys", func(w http.ResponseWriter, r *http.Request) {
+		h.serveListAPIKeys(w, r, cf)
+	})
+	mux.HandleFunc("DELETE /api/keys/{id}", func(w http.ResponseWriter, r *http.Request) {
+		h.serveRevokeAPIKey(w, r, cf)
+	})
+	mcp := mcpProxy(h.mcpURL)
+	for _, p := range mcpPaths {
+		mux.Handle(p, mcp)
+	}
 	if h.webDir != "" {
 		mux.Handle("/", http.FileServer(http.Dir(h.webDir)))
 	}
@@ -174,7 +192,17 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
 	defer h.gate.ReleaseIP(ip)
 
 	email := ""
-	if cf {
+	keyUser := ""
+	if tok := bearerToken(r); strings.HasPrefix(tok, apiKeyPrefix) {
+		rec, ok := h.apiKeys.Verify(tok)
+		if !ok {
+			h.authFailures.Add(1)
+			log.Printf("[photon-server] client api key rejected from %s", ip)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		keyUser = "key:" + rec.Owner + ":" + rec.ID
+	} else if cf {
 		var err error
 		if email, err = h.verifyAccess(r); err != nil {
 			h.authFailures.Add(1)
@@ -191,7 +219,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
 	defer conn.CloseNow()
 	conn.SetReadLimit(readLimit)
 
-	user, acks, ok := h.admitHello(r.Context(), conn, ip, email, cf)
+	user, acks, ok := h.admitHello(r.Context(), conn, ip, email, keyUser, cf)
 	if !ok {
 		return
 	}
@@ -210,17 +238,31 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request, cf bool) {
 }
 
 // verifyAccess checks the Cloudflare Access token on r and returns its email.
+// When an explicit LHR allowlist is configured, the verified email must be on it.
 func (h *hub) verifyAccess(r *http.Request) (string, error) {
 	if h.verifier == nil {
 		return "", errors.New("cloudflare access is not configured")
 	}
-	return h.verifier.Verify(r.Header.Get("Cf-Access-Jwt-Assertion"))
+	email, err := h.verifier.Verify(r.Header.Get("Cf-Access-Jwt-Assertion"))
+	if err != nil {
+		return "", err
+	}
+	if len(h.allowedUsers) > 0 {
+		norm, ok := normalizeAllowedEmail(email)
+		if !ok {
+			return "", errors.New("user email is not valid")
+		}
+		if _, ok := h.allowedUsers[norm]; !ok {
+			return "", errors.New("user is not on the LHR allowlist")
+		}
+	}
+	return email, nil
 }
 
 // admitHello reads the first message, which must be a hello that passes the
 // login, and returns the user it names and whether the client sends acks. A
 // connection that fails is closed here.
-func (h *hub) admitHello(ctx context.Context, conn *wsConn, ip, email string, cf bool) (user string, acks, ok bool) {
+func (h *hub) admitHello(ctx context.Context, conn *wsConn, ip, email, keyUser string, cf bool) (user string, acks, ok bool) {
 	rctx, cancel := context.WithTimeout(ctx, h.helloTimeout)
 	typ, data, err := conn.Read(rctx)
 	cancel()
@@ -239,8 +281,16 @@ func (h *hub) admitHello(ctx context.Context, conn *wsConn, ip, email string, cf
 		h.reject(conn, ip, "protocol 2 required")
 		return "", false, false
 	}
+	if keyUser != "" {
+		return keyUser, hello.Acks, true
+	}
 	if cf {
 		return email, hello.Acks, true
+	}
+	if strings.HasPrefix(hello.Token, apiKeyPrefix) {
+		if rec, ok := h.apiKeys.Verify(hello.Token); ok {
+			return "key:" + rec.Owner + ":" + rec.ID, hello.Acks, true
+		}
 	}
 	if err := h.gate.CheckToken(ip, hello.Token); err != nil {
 		h.reject(conn, ip, "bad token")

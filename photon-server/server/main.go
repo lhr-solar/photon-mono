@@ -42,6 +42,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "backfill" {
 		os.Exit(backfillMain(os.Args[2:], os.Getenv, os.Stdout))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "verify" {
+		os.Exit(verifyMain(os.Args[2:], os.Getenv, os.Stdout))
+	}
 
 	cfg, err := ParseConfig(os.Args[1:])
 	if err != nil {
@@ -206,6 +209,17 @@ func main() {
 		querier = newInfluxQuerier(cfg.InfluxURL, cfg.InfluxDB, cfg.InfluxToken, cfg.InfluxQueries)
 	}
 	hub := newHub(cfg, gate, liveRun, ring, querier, videoStore)
+	if ks, err := openAPIKeyStore(filepath.Join(cfg.DataDir, apiKeyFileName)); err != nil {
+		log.Printf("[photon-server] API keys off: %v", err)
+	} else {
+		hub.apiKeys = ks
+	}
+	if allowed, err := loadAllowedUsers(os.Getenv("PHOTON_MCP_ALLOWED"), os.Getenv("PHOTON_MCP_ALLOWED_FILE")); err != nil {
+		log.Printf("[photon-server] LHR allowlist load failed: %v", err)
+	} else if len(allowed) > 0 {
+		hub.allowedUsers = allowed
+		log.Printf("[photon-server] LHR allowlist loaded: %d explicit accounts", len(allowed))
+	}
 	currentHub.Store(hub)
 
 	decoder := startCANDecoder(cfg.CAN, session)
@@ -254,7 +268,7 @@ func main() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		listenForIngress(ctx, ingressListener, &ingressConnWg, pool, cfg.Ingest.Latency)
+		listenForIngressWithToken(ctx, ingressListener, &ingressConnWg, pool, cfg.Ingest.Latency, cfg.IngressToken)
 	}()
 
 	// Observer telemetry listener & connection tracking
@@ -439,9 +453,20 @@ func waitStoragePressure(store *StreamStore) {
 func listenForIngress(
 	ctx context.Context,
 	listener net.Listener,
-	connWg *sync.WaitGroup, 
+	connWg *sync.WaitGroup,
 	pool *batchPool,
 	latency time.Duration,
+) {
+	listenForIngressWithToken(ctx, listener, connWg, pool, latency, "")
+}
+
+func listenForIngressWithToken(
+	ctx context.Context,
+	listener net.Listener,
+	connWg *sync.WaitGroup,
+	pool *batchPool,
+	latency time.Duration,
+	token string,
 ) {
 	ingressStats.listening.Store(true)
 	defer ingressStats.listening.Store(false)
@@ -463,12 +488,12 @@ func listenForIngress(
 		connWg.Add(1)
 		go func(c net.Conn) {
 			defer connWg.Done()
-			readIngressConnection(ctx, c, pool, latency)
+			readIngressConnection(ctx, c, pool, latency, token)
 		}(conn)
 	}
 }
 
-func readIngressConnection(ctx context.Context, conn net.Conn, pool *batchPool, latency time.Duration) {
+func readIngressConnection(ctx context.Context, conn net.Conn, pool *batchPool, latency time.Duration, token string) {
 	// This reader owns the connection and its active-connection count.
 	defer conn.Close()
 	defer ingressStats.active.Add(-1)
@@ -485,8 +510,17 @@ func readIngressConnection(ctx context.Context, conn net.Conn, pool *batchPool, 
 		}
 	}()
 
+	src, err := authenticateIngress(conn, token)
+	if err != nil {
+		if ctx.Err() == nil {
+			ingressStats.readFailures.Add(1)
+			log.Printf("[photon-server] ingress %s: %v; closing", conn.RemoteAddr(), err)
+		}
+		return
+	}
+
 	// The reader submits batches to the parser itself, and returns when the connection ends.
-	err := newCanpReader(conn, pool, latency).run(ctx)
+	err = newCanpReader(src, pool, latency).run(ctx)
 	if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && ctx.Err() == nil {
 		ingressStats.readFailures.Add(1)
 		log.Printf("[photon-server] ingress %s: %v; closing", conn.RemoteAddr(), err)
