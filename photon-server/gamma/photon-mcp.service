@@ -1,0 +1,27 @@
+[Unit]
+Description=Photon MCP Server (read-only InfluxDB 3 access for LHR agents)
+After=network-online.target influxdb3.service
+Wants=influxdb3.service
+
+[Service]
+Type=simple
+User=photon
+Group=photon
+WorkingDirectory=/opt/photon/mcp
+EnvironmentFile=/etc/photon/mcp.env
+Environment=FASTMCP_HOME=/var/lib/photon/mcp
+ExecStart=/opt/photon/mcp/.venv/bin/python /opt/photon/mcp/database_mcp.py
+Restart=on-failure
+RestartSec=3
+
+# Native systemd hardening (no Docker required)
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/photon/mcp
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
